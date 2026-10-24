@@ -2014,6 +2014,8 @@ void MainWindow::StartManagedNetPlay()
   const auto project_plus_sd_path = read_string("project_plus_sd_path");
   const auto custom_sd_card_path = read_string("sd_card_path");
   const auto custom_game_path = read_string("game_path");
+  const auto base_disc_path = read_string("base_disc_path");
+  const auto replay_game_name = read_string("replay_game_name");
   const auto custom_game_id = read_string("game_id");
   const auto status_path = read_string("status_path");
   const auto mode = read_string("mode");
@@ -2112,7 +2114,44 @@ void MainWindow::StartManagedNetPlay()
 
     std::string launch_path;
     std::optional<std::string> sd_card_path;
-    if (*game == "Project+" || *game == "project-plus")
+    // Game-config tickets name the boot file and base disc explicitly. Tickets without a boot file
+    // use the built-in Brawl and Project+ selection below.
+    const bool config_driven = custom_game_path && !custom_game_path->empty();
+    const bool has_base_disc = config_driven && base_disc_path && !base_disc_path->empty();
+    if (config_driven)
+    {
+      if (!File::Exists(*custom_game_path) || (has_base_disc && !File::Exists(*base_disc_path)))
+      {
+        Rollback::StopNetplayReplay();
+        FailManagedSession("The configured replay game files are missing");
+        return;
+      }
+      launch_path = *custom_game_path;
+      if (has_base_disc)
+      {
+        SetManagedDefaultIso(*base_disc_path);
+        // A launcher chain-loads its base disc. A replay recorded after that hand-off starts from
+        // the disc itself; the first three ID characters identify the title in any region.
+        const UICommon::GameFile base_disc(*base_disc_path);
+        const std::string& recorded_game_id = Rollback::GetNetplayReplayGameID();
+        if (base_disc.IsValid() && base_disc.GetGameID().size() >= 3 &&
+            recorded_game_id.rfind(base_disc.GetGameID().substr(0, 3), 0) == 0)
+        {
+          launch_path = *base_disc_path;
+        }
+      }
+      if (custom_sd_card_path && !custom_sd_card_path->empty())
+      {
+        if (!File::Exists(*custom_sd_card_path))
+        {
+          Rollback::StopNetplayReplay();
+          FailManagedSession("The configured replay SD card is missing");
+          return;
+        }
+        sd_card_path = *custom_sd_card_path;
+      }
+    }
+    else if (*game == "Project+" || *game == "project-plus")
     {
       if (!brawl_iso_path || !project_plus_sd_path || !File::Exists(*project_plus_sd_path))
       {
@@ -2137,20 +2176,6 @@ void MainWindow::StartManagedNetPlay()
       }
       launch_path = *brawl_iso_path;
       SetManagedDefaultIso(*brawl_iso_path);
-    }
-    else if (game->rfind("dolphin:", 0) == 0 && custom_game_path && File::Exists(*custom_game_path))
-    {
-      launch_path = *custom_game_path;
-      if (custom_sd_card_path && !custom_sd_card_path->empty())
-      {
-        if (!File::Exists(*custom_sd_card_path))
-        {
-          Rollback::StopNetplayReplay();
-          FailManagedSession("The configured custom-game SD card is missing");
-          return;
-        }
-        sd_card_path = *custom_sd_card_path;
-      }
     }
     else
     {
@@ -2196,9 +2221,11 @@ void MainWindow::StartManagedNetPlay()
     // recorded it (for example, Brawl takes a different banner/save-loading path).
     std::vector<u64> replay_wii_titles;
     const std::string& replay_disc_path =
-        (*game == "Project+" || *game == "project-plus" || *game == "Brawl" || *game == "brawl") ?
-            *brawl_iso_path :
-            launch_path;
+        has_base_disc ? *base_disc_path :
+        (!config_driven && (*game == "Project+" || *game == "project-plus" || *game == "Brawl" ||
+                            *game == "brawl")) ?
+                        *brawl_iso_path :
+                        launch_path;
     const UICommon::GameFile replay_game(replay_disc_path);
     if (replay_game.IsValid() && replay_game.GetTitleID() != 0 &&
         (replay_game.GetPlatform() == DiscIO::Platform::WiiDisc ||
@@ -2307,6 +2334,8 @@ void MainWindow::StartManagedNetPlay()
   m_managed_session->project_plus_sd_path = project_plus_sd_path.value_or("");
   m_managed_session->sd_card_path = custom_sd_card_path.value_or("");
   m_managed_session->game_path = custom_game_path.value_or("");
+  m_managed_session->base_disc_path = base_disc_path.value_or("");
+  m_managed_session->replay_game_name = replay_game_name.value_or("");
   m_managed_session->game_id = custom_game_id.value_or("");
   if (game_revision_it != ticket.end() && game_revision_it->second.is<double>())
     m_managed_session->game_revision = static_cast<u16>(game_revision_it->second.get<double>());
@@ -2572,7 +2601,55 @@ void MainWindow::StartManagedNetPlay()
 
   std::string game_path;
   std::optional<std::string> sd_card_path;
-  if (m_managed_session->game == "project-plus")
+  // Game-config tickets name the boot file, and launchers also name the base disc they chain-load.
+  // Tickets without a boot file use the built-in Brawl and Project+ selection below.
+  const bool config_driven = !m_managed_session->game_path.empty() ||
+                             m_managed_session->game.rfind("dolphin:", 0) == 0;
+  if (config_driven)
+  {
+    const UICommon::GameFile custom_game(m_managed_session->game_path);
+    NOTICE_LOG_FMT(NETPLAY,
+                   "Managed launch: game path='{}', exists={}, valid={}, game_id='{}', "
+                   "revision={} (expected game_id='{}', revision={}); base disc='{}'",
+                   m_managed_session->game_path, File::Exists(m_managed_session->game_path),
+                   custom_game.IsValid(), custom_game.GetGameID(), custom_game.GetRevision(),
+                   m_managed_session->game_id, m_managed_session->game_revision,
+                   m_managed_session->base_disc_path);
+    if (!custom_game.IsValid() || custom_game.GetGameID() != m_managed_session->game_id ||
+        custom_game.GetRevision() != m_managed_session->game_revision)
+    {
+      FailManagedSession("The selected game does not match the lobby game ID and revision");
+      m_managed_session.reset();
+      return;
+    }
+    if (!m_managed_session->base_disc_path.empty())
+    {
+      const UICommon::GameFile base_disc(m_managed_session->base_disc_path);
+      if (!base_disc.IsValid())
+      {
+        FailManagedSession("The configured base disc is missing or invalid");
+        m_managed_session.reset();
+        return;
+      }
+      SetManagedDefaultIso(m_managed_session->base_disc_path);
+    }
+    Config::SetCurrent(Config::MAIN_NETPLAY_REPLAY_GAME,
+                       !m_managed_session->replay_game_name.empty() ?
+                           m_managed_session->replay_game_name :
+                           custom_game.GetName(UICommon::GameFile::Variant::LongAndPossiblyCustom));
+    game_path = m_managed_session->game_path;
+    if (!m_managed_session->sd_card_path.empty())
+    {
+      if (!File::Exists(m_managed_session->sd_card_path))
+      {
+        FailManagedSession("The configured SD card is missing");
+        m_managed_session.reset();
+        return;
+      }
+      sd_card_path = m_managed_session->sd_card_path;
+    }
+  }
+  else if (m_managed_session->game == "project-plus")
   {
     const UICommon::GameFile brawl_iso(m_managed_session->brawl_iso_path);
     const std::string& brawl_game_id = brawl_iso.GetGameID();
@@ -2634,36 +2711,6 @@ void MainWindow::StartManagedNetPlay()
     }
     sd_card_path = m_managed_session->sd_card_path;
   }
-  else if (m_managed_session->game.rfind("dolphin:", 0) == 0)
-  {
-    const UICommon::GameFile custom_game(m_managed_session->game_path);
-    NOTICE_LOG_FMT(NETPLAY,
-                   "Managed launch: custom game path='{}', exists={}, valid={}, game_id='{}', "
-                   "revision={} (expected game_id='{}', revision={})",
-                   m_managed_session->game_path, File::Exists(m_managed_session->game_path),
-                   custom_game.IsValid(), custom_game.GetGameID(), custom_game.GetRevision(),
-                   m_managed_session->game_id, m_managed_session->game_revision);
-    if (!custom_game.IsValid() || custom_game.GetGameID() != m_managed_session->game_id ||
-        custom_game.GetRevision() != m_managed_session->game_revision)
-    {
-      FailManagedSession("The selected custom game does not match the lobby game ID and revision");
-      m_managed_session.reset();
-      return;
-    }
-    Config::SetCurrent(Config::MAIN_NETPLAY_REPLAY_GAME,
-                       custom_game.GetName(UICommon::GameFile::Variant::LongAndPossiblyCustom));
-    game_path = m_managed_session->game_path;
-    if (!m_managed_session->sd_card_path.empty())
-    {
-      if (!File::Exists(m_managed_session->sd_card_path))
-      {
-        FailManagedSession("The configured custom-game SD card is missing");
-        m_managed_session.reset();
-        return;
-      }
-      sd_card_path = m_managed_session->sd_card_path;
-    }
-  }
   else
   {
     FailManagedSession("The selected game is unsupported");
@@ -2683,11 +2730,10 @@ void MainWindow::StartManagedNetPlay()
   if (!selected_game_valid || !selected_game_registered)
   {
     const QString detail =
+        config_driven ? tr("The selected game could not be opened.") :
         m_managed_session->game == "brawl" ?
             tr("vBrawl Netplay Launcher.dol was not found in this Dolphin user folder.") :
-        m_managed_session->game == "project-plus" ?
-            tr("Project+ Netplay Launcher.dol was not found in this Dolphin user folder.") :
-            tr("The selected custom game could not be opened.");
+            tr("Project+ Netplay Launcher.dol was not found in this Dolphin user folder.");
     FailManagedSession(detail.toStdString());
     m_managed_session.reset();
     return;

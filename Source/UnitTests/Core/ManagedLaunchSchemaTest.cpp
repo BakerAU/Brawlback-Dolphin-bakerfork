@@ -96,6 +96,25 @@ TEST(ManagedLaunchSchema, AcceptsCanonicalNetplayTicket)
   EXPECT_TRUE(result) << result.error;
 }
 
+TEST(ManagedLaunchSchema, AcceptsConfigDrivenLauncherFields)
+{
+  picojson::value launcher = Parse(VALID_TICKET);
+  picojson::object& ticket = launcher.get<picojson::object>();
+  ticket["game_path"] = picojson::value{std::string{"Launcher/Project+ Netplay Launcher.dol"}};
+  ticket["base_disc_path"] = picojson::value{std::string{"fixtures/brawl.iso"}};
+  ticket["replay_game_name"] = picojson::value{std::string{"Project+"}};
+  const ValidationResult result = ValidateTicket(launcher);
+  EXPECT_TRUE(result) << result.error;
+
+  picojson::value replay = Parse(VALID_REPLAY_TICKET);
+  replay.get<picojson::object>()["base_disc_path"] =
+      picojson::value{std::string{"fixtures/brawl.iso"}};
+  EXPECT_TRUE(ValidateTicket(replay));
+
+  ticket["base_disc_path"] = picojson::value{true};
+  EXPECT_FALSE(ValidateTicket(launcher));
+}
+
 TEST(ManagedLaunchSchema, ReplayRequiresExplicitMusicSetting)
 {
   EXPECT_TRUE(ValidateTicket(Parse(VALID_REPLAY_TICKET)));
