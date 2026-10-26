@@ -78,6 +78,12 @@ constexpr const char* VALID_REPLAY_TICKET = R"json({
   "project_plus_sd_path": "fixtures/sd.raw",
   "sd_card_path": "",
   "game_path": "",
+  "base_disc_path": "",
+  "gecko_codes_path": "",
+  "wii_save_data_bin_path": "",
+  "replay_game_name": "Project+",
+  "controller_tag": "",
+  "controller_profile": "",
   "replay_path": "fixtures/replay.npr",
   "aspect_ratio": 0,
   "video_backend": "D3D",
@@ -113,6 +119,13 @@ TEST(ManagedLaunchSchema, AcceptsConfigDrivenLauncherFields)
 
   ticket["base_disc_path"] = picojson::value{true};
   EXPECT_FALSE(ValidateTicket(launcher));
+}
+
+TEST(ManagedLaunchSchema, ReplayControllerTagAndProfileMustBePaired)
+{
+  picojson::value replay = Parse(VALID_REPLAY_TICKET);
+  replay.get<picojson::object>()["controller_tag"] = picojson::value{std::string{"P1"}};
+  EXPECT_FALSE(ValidateTicket(replay));
 }
 
 TEST(ManagedLaunchSchema, ReplayRequiresExplicitMusicSetting)

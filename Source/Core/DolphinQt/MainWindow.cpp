@@ -42,6 +42,7 @@
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
+#include "Common/IniFile.h"
 #include "Common/JsonUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/ScopeGuard.h"
@@ -58,10 +59,13 @@
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
+#include "Core/Config/SessionSettings.h"
 #include "Core/Config/UISettings.h"
 #include "Core/Config/WiimoteSettings.h"
 #include "Core/Core.h"
 #include "Core/FreeLookManager.h"
+#include "Core/GeckoCode.h"
+#include "Core/GeckoCodeConfig.h"
 #include "Core/HW/DVD/DVDInterface.h"
 #include "Core/HW/GBAPad.h"
 #include "Core/HW/GCKeyboard.h"
@@ -178,6 +182,32 @@ static void SetManagedDefaultIso(const std::string& path)
   Config::SetBase(Config::MAIN_DEFAULT_ISO, path);
   Config::SetCurrent(Config::MAIN_DEFAULT_ISO, path);
   Config::Save();
+}
+
+static bool LoadManagedReplayGeckoCodes(const std::string& path)
+{
+  if (path.empty())
+    return true;
+
+  Common::IniFile local_ini;
+  if (!local_ini.Load(path))
+  {
+    ERROR_LOG_FMT(NETPLAY, "Could not load managed replay Gecko code file: {}", path);
+    return false;
+  }
+
+  Common::IniFile global_ini;
+  std::vector<Gecko::GeckoCode> codes = Gecko::LoadCodes(global_ini, local_ini);
+  for (Gecko::GeckoCode& code : codes)
+    code.enabled = true;
+
+  Config::SetCurrent(Config::MAIN_ENABLE_CHEATS, true);
+  const std::vector<Gecko::GeckoCode> active_codes = Gecko::SetAndReturnActiveCodes(codes);
+  Gecko::UpdateSyncedCodes(active_codes);
+  Config::SetCurrent(Config::SESSION_CODE_SYNC_OVERRIDE, true);
+  NOTICE_LOG_FMT(NETPLAY, "Managed replay: loaded {} Gecko code(s) from '{}'", active_codes.size(),
+                 path);
+  return true;
 }
 
 static WindowSystemType GetWindowSystemType()
@@ -2022,6 +2052,10 @@ void MainWindow::StartManagedNetPlay()
   const auto replay_path = read_string("replay_path");
   const auto replay_output_path = read_string("replay_output_path");
   const auto replay_input_path = read_string("replay_input_path");
+  const auto gecko_codes_path = read_string("gecko_codes_path");
+  const auto wii_save_data_bin_path = read_string("wii_save_data_bin_path");
+  const auto replay_controller_tag = read_string("controller_tag");
+  const auto replay_controller_profile = read_string("controller_profile");
   const auto session_fingerprint = read_string("session_fingerprint");
   const auto gamecube_memory_card_path = read_string("gamecube_memory_card_path");
   const auto wii_nand_path = read_string("wii_nand_path");
@@ -2098,6 +2132,28 @@ void MainWindow::StartManagedNetPlay()
                  mode.value_or("match"), game.value_or("<missing>"), match_id.has_value(),
                  player_id.has_value(), rendezvous_address.has_value(),
                  rendezvous_token.has_value(), status_path.has_value(), ticket.size());
+
+  const auto prepare_replay_game_config =
+      [this, &gecko_codes_path, &wii_save_data_bin_path](const std::string& disc_path) -> bool {
+    if (gecko_codes_path && !LoadManagedReplayGeckoCodes(*gecko_codes_path))
+    {
+      FailManagedSession("The configured replay Gecko codes could not be loaded");
+      return false;
+    }
+    if (!wii_save_data_bin_path || wii_save_data_bin_path->empty())
+      return true;
+
+    const UICommon::GameFile disc(disc_path);
+    if (!disc.IsValid() || disc.GetTitleID() == 0 ||
+        WiiSave::ImportForNetplay(*wii_save_data_bin_path, disc.GetTitleID()) !=
+            WiiSave::CopyResult::Success)
+    {
+      FailManagedSession(
+          "The configured replay Wii data.bin save is invalid or belongs to another game");
+      return false;
+    }
+    return true;
+  };
 
   if (mode == "netplay_replay")
   {
@@ -2227,6 +2283,11 @@ void MainWindow::StartManagedNetPlay()
                         *brawl_iso_path :
                         launch_path;
     const UICommon::GameFile replay_game(replay_disc_path);
+    if (!prepare_replay_game_config(replay_disc_path))
+    {
+      Rollback::StopNetplayReplay();
+      return;
+    }
     if (replay_game.IsValid() && replay_game.GetTitleID() != 0 &&
         (replay_game.GetPlatform() == DiscIO::Platform::WiiDisc ||
          replay_game.GetPlatform() == DiscIO::Platform::WiiWAD))
@@ -2247,14 +2308,16 @@ void MainWindow::StartManagedNetPlay()
       m_managed_session->match_id = *match_id;
     if (status_path)
       m_managed_session->status_path = *status_path;
-    if (!match_id || !game || !brawl_iso_path || !status_path || !replay_path ||
-        !File::Exists(*replay_path))
+    if (!match_id || !game || !status_path || !replay_path || !File::Exists(*replay_path))
     {
       FailManagedSession("The replay launch ticket is incomplete");
       return;
     }
 
-    const UICommon::GameFile brawl_iso(*brawl_iso_path);
+    const bool config_driven = custom_game_path && !custom_game_path->empty();
+    const bool has_base_disc = base_disc_path && !base_disc_path->empty();
+    const std::string disc_path = has_base_disc ? *base_disc_path : brawl_iso_path.value_or("");
+    const UICommon::GameFile brawl_iso(disc_path);
     const std::string& brawl_game_id = brawl_iso.GetGameID();
     if (!brawl_iso.IsValid() || (brawl_game_id != "RSBE01" && brawl_game_id != "RSBP01" &&
                                  brawl_game_id != "RSBJ01" && brawl_game_id != "RSBK01"))
@@ -2263,10 +2326,44 @@ void MainWindow::StartManagedNetPlay()
       return;
     }
 
-    std::string launch_path = *brawl_iso_path;
+    std::string launch_path = disc_path;
     std::optional<std::string> sd_card_path;
-    const bool project_plus = *game == "Project+";
-    if (project_plus)
+    const bool project_plus = *game == "project-plus" || *game == "Project+" ||
+                              replay_game_name.value_or("") == "Project+";
+    if (config_driven)
+    {
+      if (!File::Exists(*custom_game_path))
+      {
+        FailManagedSession("The configured replay launcher is missing");
+        return;
+      }
+      launch_path = *custom_game_path;
+      if (*game == "project-plus")
+      {
+        launch_path =
+            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "Project+ Offline Launcher.dol";
+      }
+      else if (*game == "brawl")
+      {
+        launch_path =
+            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Offline Launcher.dol";
+      }
+      if (!File::Exists(launch_path))
+      {
+        FailManagedSession("The configured replay launcher is missing");
+        return;
+      }
+      if (custom_sd_card_path && !custom_sd_card_path->empty())
+      {
+        if (!File::Exists(*custom_sd_card_path))
+        {
+          FailManagedSession("The configured replay SD card is missing");
+          return;
+        }
+        sd_card_path = *custom_sd_card_path;
+      }
+    }
+    else if (project_plus)
     {
       if (!project_plus_sd_path || !File::Exists(*project_plus_sd_path))
       {
@@ -2277,24 +2374,56 @@ void MainWindow::StartManagedNetPlay()
           File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "Project+ Offline Launcher.dol";
       sd_card_path = *project_plus_sd_path;
     }
-    else if (*game != "Brawl")
+    else if (*game != "Brawl" && *game != "brawl")
     {
       FailManagedSession("The replay game is unsupported");
       return;
     }
 
-    SetManagedDefaultIso(*brawl_iso_path);
+    if (!prepare_replay_game_config(disc_path))
+      return;
+
+    SetManagedDefaultIso(disc_path);
     Config::SetCurrent(Config::MAIN_WII_SD_CARD, sd_card_path.has_value());
     Config::SetCurrent(Config::MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC, false);
+    Config::SetCurrent(Config::MAIN_ALLOW_SD_WRITES, false);
     Config::SetCurrent(Config::MAIN_WII_SD_CARD_IMAGE_PATH, sd_card_path.value_or(""));
     Config::SetCurrent(Config::MAIN_REPLAY_PLAYBACK_FILE, *replay_path);
     Config::SetCurrent(Config::MAIN_REPLAY_PLAYBACK_PROJECT_PLUS, project_plus);
     Config::SetCurrent(Config::NETPLAY_BRAWL_MUSIC_OFF, disable_project_plus_music);
     File::SetUserPath(F_WIISDCARDIMAGE_IDX, sd_card_path.value_or(""));
-    // Preserve the user's controller configuration. Replay-menu navigation is layered over P1's
-    // live input by both the emulated-controller and GameCube-adapter SI devices.
+    // Managed multiplayer installations may intentionally leave every emulated SI port disabled
+    // because Gekko samples the local controller independently of the in-game seat. Native replay
+    // playback has no Gekko session, so it needs a real local port-one SI device for both the
+    // automatic Z/A menu sequence and the user's live inputs. This current-run override is cleared
+    // at shutdown and never changes Dolphin.ini.
+    const SerialInterface::SIDevices replay_si_device =
+        Config::Get(Config::GetInfoForSIDevice(0));
+    if (!SerialInterface::SIDevice_IsGCController(replay_si_device))
+    {
+      Config::SetCurrent(Config::GetInfoForSIDevice(0),
+                         SerialInterface::SIDEVICE_WIIU_ADAPTER);
+      NOTICE_LOG_FMT(NETPLAY,
+                     "Managed native replay: temporarily attached local GameCube port 1 "
+                     "to the adapter (configured SI device={})",
+                     static_cast<int>(replay_si_device));
+    }
     auto boot_session_data = std::make_unique<BootSessionData>();
     boot_session_data->SetBrawlReplay(*replay_path, project_plus);
+    std::vector<Rollback::BrawlControllerProfile> replay_profiles;
+    if (replay_controller_tag && replay_controller_profile && !replay_controller_tag->empty())
+    {
+      const auto profile = Rollback::ParseBrawlControllerProfile(*replay_controller_tag,
+                                                                 *replay_controller_profile);
+      if (!profile)
+      {
+        FailManagedSession("The replay controller profile is invalid");
+        return;
+      }
+      replay_profiles.push_back(*profile);
+    }
+    boot_session_data->SetBrawlControllerProfiles(std::move(replay_profiles));
+    boot_session_data->SetWiiSyncData(nullptr, {brawl_iso.GetTitleID()}, "", [] {});
     ReportManagedStatus("preparing");
     StartGame(launch_path, ScanForSecondDisc::No, std::move(boot_session_data));
     return;
