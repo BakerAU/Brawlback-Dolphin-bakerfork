@@ -58,7 +58,7 @@ ValidationResult ValidateOptionalTypes(const picojson::object& ticket)
       "replay_output_path",   "replay_input_path",     "replay_path",
       "gecko_codes_path",     "wii_save_data_bin_path", "video_backend",
       "gamecube_memory_card_path", "wii_nand_path",
-      "session_fingerprint",
+      "session_fingerprint",  "base_disc_path",       "replay_game_name",
   };
   static const std::unordered_set<std::string> bool_fields{
       "stress_test",
@@ -160,7 +160,8 @@ ValidationResult ValidateTicket(const picojson::value& root)
       "full_scan_keep_tracking", "parallel_dirty_compare", "tracked_bitmap_clear",
       "compare_confirmed_ram", "compare_confirmed_video", "stop_ram_compare_on_mismatch",
       "coarse_fifo_timing", "late_vi_guard", "save_replays", "start_fullscreen",
-      "gamecube_memory_card_path", "wii_nand_path", "session_fingerprint"};
+      "gamecube_memory_card_path", "wii_nand_path", "session_fingerprint", "base_disc_path",
+      "replay_game_name"};
   for (const auto& [name, unused] : ticket)
   {
     if (!allowed_fields.contains(name))
