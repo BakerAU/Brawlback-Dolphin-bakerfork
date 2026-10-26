@@ -5,6 +5,7 @@ add_dolphin_test(PatchAllowlistTest PatchAllowlistTest.cpp)
 add_dolphin_test(ManagedLaunchSchemaTest ManagedLaunchSchemaTest.cpp)
 add_dolphin_test(BrawlControllerProfileTest BrawlControllerProfileTest.cpp)
 add_dolphin_test(GameFileTest GameFileTest.cpp)
+add_dolphin_test(NetPlayMappingTest NetPlayMappingTest.cpp)
 
 add_dolphin_test(DSPAcceleratorTest DSP/DSPAcceleratorTest.cpp)
 add_dolphin_test(DSPAssemblyTest
