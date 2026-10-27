@@ -2146,7 +2146,7 @@ void MainWindow::StartManagedNetPlay()
     const UICommon::GameFile disc(disc_path);
     if (!disc.IsValid() || disc.GetTitleID() == 0 ||
         WiiSave::ImportForNetplay(*wii_save_data_bin_path, disc.GetTitleID()) !=
-            WiiSave::CopyResult::Success)
+            WiiSave::CopyResult(0))
     {
       FailManagedSession(
           "The configured replay Wii data.bin save is invalid or belongs to another game");
@@ -2879,7 +2879,7 @@ void MainWindow::StartManagedNetPlay()
 
   if (!m_managed_session->wii_save_data_bin_path.empty() &&
       WiiSave::ImportForNetplay(m_managed_session->wii_save_data_bin_path,
-                                selected_game.GetTitleID()) != WiiSave::CopyResult::Success)
+                                selected_game.GetTitleID()) != WiiSave::CopyResult(0))
   {
     FailManagedSession("The configured Wii data.bin save is invalid or belongs to another game");
     m_managed_session.reset();
