@@ -2074,6 +2074,8 @@ void MainWindow::StartManagedNetPlay()
       disable_project_plus_music_it->second.get<bool>();
   Config::SetCurrent(Config::MAIN_SAVE_NETPLAY_REPLAYS, save_replays);
   Config::SetCurrent(Config::MAIN_FULLSCREEN, start_fullscreen);
+  // Every managed session must start from the same save, so a match never writes its save back.
+  Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, false);
   if (gamecube_memory_card_path && !gamecube_memory_card_path->empty())
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
   if (wii_nand_path && !wii_nand_path->empty())
