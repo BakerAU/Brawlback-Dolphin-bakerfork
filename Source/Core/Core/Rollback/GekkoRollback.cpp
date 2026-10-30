@@ -100,25 +100,6 @@ constexpr u64 P2_INPUT_SPAM_START_FRAME = 500;
 constexpr u8 GEKKO_INPUT_PACKET_TYPE = 1;
 constexpr std::string_view SIMULATED_P1_ADDRESS = "in-process-p1";
 
-std::mutex s_presentation_change_mutex;
-std::function<void()> s_pending_presentation_change;
-
-void RunPendingPresentationChange()
-{
-  std::function<void()> change;
-  {
-    std::lock_guard lock(s_presentation_change_mutex);
-    change = std::move(s_pending_presentation_change);
-    s_pending_presentation_change = {};
-  }
-
-  if (!change)
-    return;
-
-  NOTICE_LOG_FMT(VIDEO, "Running local presentation change at rollback frame boundary");
-  change();
-  NOTICE_LOG_FMT(VIDEO, "Local presentation change completed at rollback frame boundary");
-}
 constexpr std::string_view SIMULATED_P2_ADDRESS = "in-process-p2";
 constexpr u32 BRAWL_FRAME_HOOK_ADDR = 0x80017504;
 constexpr u32 BRAWL_EXPECTED_OPCODE = 0x90170100;  // stw r0, 0x100(r23)
@@ -2345,22 +2326,6 @@ bool IsGekkoFrameBoundary(FrameBoundary boundary)
   return g_manager.active.load(std::memory_order_acquire) && g_manager.frame_boundary == boundary;
 }
 
-bool QueueLocalPresentationChange(std::function<void()> change)
-{
-  if (!change || !g_manager.active.load(std::memory_order_acquire))
-    return false;
-
-  std::lock_guard lock(s_presentation_change_mutex);
-  if (!g_manager.active.load(std::memory_order_acquire))
-    return false;
-
-  // A second window-state notification before the next frame supersedes the first one. Only the
-  // final requested presentation state matters, and executing both would recreate the surface
-  // twice at consecutive boundaries.
-  s_pending_presentation_change = std::move(change);
-  return true;
-}
-
 void SetGekkoLocalDelay(int local_delay)
 {
   const int clamped_delay = std::clamp(local_delay, 0, 60);
@@ -2934,10 +2899,6 @@ void StopGekkoSession()
 
   g_manager.stop_requested.store(true, std::memory_order_relaxed);
   g_manager.active.store(false, std::memory_order_release);
-  {
-    std::lock_guard presentation_lock(s_presentation_change_mutex);
-    s_pending_presentation_change = {};
-  }
   g_manager.netplay_replay_session = false;
   g_manager.vi_boundary_pending.store(false, std::memory_order_relaxed);
   g_manager.precise_vi_tail.store(false, std::memory_order_relaxed);
@@ -4150,9 +4111,11 @@ static PrepareFrameResult PrepareQueuedFrame(Core::System& system,
           g_manager.current_burst_jit_blocks_invalidated = 0;
         }
         const auto start = std::chrono::steady_clock::now();
+        Rollback::BeginResimulationBatch(system);
         if (!g_manager.ring->Load(system, SnapshotFrameKey(event.frame)))
         {
           ERROR_LOG_FMT(CORE, "GekkoNet: Failed to restore rollback frame {}", event.frame);
+          Rollback::SetResimulating(false);
           g_manager.stop_requested.store(true, std::memory_order_relaxed);
           return PrepareFrameResult::NoFrame;
         }
@@ -4386,11 +4349,6 @@ static void ProcessFrameBoundary(const Core::CPUThreadGuard& guard, FrameBoundar
     ppc_state.pc = BRAWL_FRAME_HOOK_ADDR;
     ppc_state.npc = BRAWL_FRAME_HOOK_ADDR;
   }
-
-  // Presentation changes are local host operations. Run them only at a complete emulated-frame
-  // boundary and before taking the rollback manager lock. The callback uses Dolphin's existing
-  // CPU-thread GPU quiescence path, so FIFO cannot consume guest RAM while the backend changes.
-  RunPendingPresentationChange();
 
   PatchEngine::ApplyNetplayMusicPatchAtRollbackBoundary(guard,
                                                         g_manager.disable_project_plus_music);

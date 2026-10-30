@@ -119,9 +119,6 @@ bool StartGekkoSession(const std::string& game_name, u32 session_id, int players
 void StopGekkoSession();
 bool IsGekkoSessionActive();
 bool IsGekkoFrameBoundary(FrameBoundary boundary);
-// Queues a local presentation-only change for the next stable rollback boundary. The callback runs
-// on the CPU thread, allowing Dolphin's normal GPU-thread quiescence path to stop FIFO safely.
-bool QueueLocalPresentationChange(std::function<void()> change);
 void SetGekkoLocalDelay(int local_delay);
 // Deep-logging probe: pairs the next host presentation with the local input frame selected by
 // GekkoNet. The timestamp uses steady_clock nanoseconds and never enters emulated state.
