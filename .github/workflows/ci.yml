@@ -57,7 +57,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Brawlback-Team/Brawlback-Dolphin
-          ref: master
           submodules: recursive
           fetch-depth: 0
           fetch-tags: true
@@ -218,7 +217,6 @@ jobs:
       uses: actions/checkout@v4
       with:
         repository: Brawlback-Team/Brawlback-Dolphin
-        ref: master
         fetch-depth: 0
         fetch-tags: true
 
