@@ -2348,7 +2348,7 @@ void MainWindow::StartManagedNetPlay()
       else if (*game == "brawl")
       {
         launch_path =
-            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Offline Launcher.dol";
+            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
       }
       if (!File::Exists(launch_path))
       {
@@ -2411,7 +2411,7 @@ void MainWindow::StartManagedNetPlay()
                      static_cast<int>(replay_si_device));
     }
     auto boot_session_data = std::make_unique<BootSessionData>();
-    boot_session_data->SetBrawlReplay(*replay_path, project_plus);
+    boot_session_data->SetBrawlReplay(*replay_path);
     std::vector<Rollback::BrawlControllerProfile> replay_profiles;
     if (replay_controller_tag && replay_controller_profile && !replay_controller_tag->empty())
     {
