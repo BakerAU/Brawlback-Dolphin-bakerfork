@@ -283,6 +283,9 @@ void Gfx::SetFullscreen(bool enable_fullscreen)
   if (m_swap_chain)
   {
     m_swap_chain->SetFullscreen(enable_fullscreen);
+    // Complete the swap-chain resize while emulation is paused. Deferring it until a later
+    // emulated frame can race rollback GPU-state restoration and corrupt presentation state.
+    CheckForSwapChainChanges();
   }
 }
 

@@ -24,6 +24,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #if defined(_M_X86_64) || defined(__x86_64__)
 #include <xmmintrin.h>
 #elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM64EC))
@@ -101,6 +105,29 @@ constexpr u8 GEKKO_INPUT_PACKET_TYPE = 1;
 constexpr std::string_view SIMULATED_P1_ADDRESS = "in-process-p1";
 
 constexpr std::string_view SIMULATED_P2_ADDRESS = "in-process-p2";
+
+static std::optional<u64> GetCurrentThreadCpuTimeNanoseconds()
+{
+#ifdef _WIN32
+  FILETIME creation_time{};
+  FILETIME exit_time{};
+  FILETIME kernel_time{};
+  FILETIME user_time{};
+  if (!GetThreadTimes(GetCurrentThread(), &creation_time, &exit_time, &kernel_time, &user_time))
+    return std::nullopt;
+
+  ULARGE_INTEGER kernel{};
+  kernel.LowPart = kernel_time.dwLowDateTime;
+  kernel.HighPart = kernel_time.dwHighDateTime;
+  ULARGE_INTEGER user{};
+  user.LowPart = user_time.dwLowDateTime;
+  user.HighPart = user_time.dwHighDateTime;
+  return (kernel.QuadPart + user.QuadPart) * 100;
+#else
+  return std::nullopt;
+#endif
+}
+
 constexpr u32 BRAWL_FRAME_HOOK_ADDR = 0x80017504;
 constexpr u32 BRAWL_EXPECTED_OPCODE = 0x90170100;  // stw r0, 0x100(r23)
 constexpr std::array<u8, 4> RAM_DIAGNOSTIC_MAGIC{'R', 'M', 'D', 'G'};
@@ -668,6 +695,7 @@ struct GekkoManager
   u64 perf_delay_transition_min = 0;
   u64 perf_delay_transition_max = 0;
   std::optional<std::chrono::steady_clock::time_point> frame_execution_start;
+  std::optional<u64> frame_execution_thread_cpu_start_ns;
   bool frame_execution_resim = false;
   int frame_execution_gekko_frame = -1;
   ResimJitCompileStats frame_execution_jit_start{};
@@ -675,6 +703,11 @@ struct GekkoManager
   u64 perf_replay_exec_count = 0;
   double perf_replay_exec_ms = 0.0;
   double perf_replay_exec_max_ms = 0.0;
+  u64 perf_replay_thread_cpu_count = 0;
+  double perf_replay_thread_cpu_ms = 0.0;
+  double perf_replay_thread_cpu_max_ms = 0.0;
+  double perf_replay_descheduled_ms = 0.0;
+  double perf_replay_descheduled_max_ms = 0.0;
   u64 perf_resim_enter_sync_count = 0;
   double perf_resim_enter_sync_ms = 0.0;
   double perf_resim_enter_sync_max_ms = 0.0;
@@ -2638,6 +2671,7 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
   g_manager.perf_delay_transition_min = 0;
   g_manager.perf_delay_transition_max = 0;
   g_manager.frame_execution_start.reset();
+  g_manager.frame_execution_thread_cpu_start_ns.reset();
   g_manager.frame_execution_resim = false;
   g_manager.frame_execution_gekko_frame = -1;
   if (IsDetailedResimProfilingEnabled())
@@ -2648,6 +2682,11 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
   g_manager.perf_replay_exec_count = 0;
   g_manager.perf_replay_exec_ms = 0.0;
   g_manager.perf_replay_exec_max_ms = 0.0;
+  g_manager.perf_replay_thread_cpu_count = 0;
+  g_manager.perf_replay_thread_cpu_ms = 0.0;
+  g_manager.perf_replay_thread_cpu_max_ms = 0.0;
+  g_manager.perf_replay_descheduled_ms = 0.0;
+  g_manager.perf_replay_descheduled_max_ms = 0.0;
   g_manager.perf_resim_enter_sync_count = 0;
   g_manager.perf_resim_enter_sync_ms = 0.0;
   g_manager.perf_resim_enter_sync_max_ms = 0.0;
@@ -3694,6 +3733,18 @@ static void MaybeLogPerformance(Core::System& system)
       g_manager.perf_real_gaps_over_25_ms, g_manager.perf_real_gaps_over_33_ms,
       g_manager.perf_real_gaps_over_50_ms, gekko_frames_ahead(g_manager.session));
 
+  if (g_manager.perf_replay_thread_cpu_count != 0)
+  {
+    NOTICE_LOG_FMT(
+        CORE,
+        "GekkoNet replay scheduling: thread CPU {:.3f}/{:.3f} ms avg/max; off-CPU "
+        "{:.3f}/{:.3f} ms avg/max ({} replay frames)",
+        average(g_manager.perf_replay_thread_cpu_ms, g_manager.perf_replay_thread_cpu_count),
+        g_manager.perf_replay_thread_cpu_max_ms,
+        average(g_manager.perf_replay_descheduled_ms, g_manager.perf_replay_thread_cpu_count),
+        g_manager.perf_replay_descheduled_max_ms, g_manager.perf_replay_thread_cpu_count);
+  }
+
   NOTICE_LOG_FMT(CORE,
                  "GekkoNet resim transitions: enter SyncGPU {:.3f}/{:.3f} ms ({}); exit SyncGPU "
                  "{:.3f}/{:.3f} ms ({})",
@@ -3935,6 +3986,11 @@ static void MaybeLogPerformance(Core::System& system)
   g_manager.perf_replay_exec_count = 0;
   g_manager.perf_replay_exec_ms = 0.0;
   g_manager.perf_replay_exec_max_ms = 0.0;
+  g_manager.perf_replay_thread_cpu_count = 0;
+  g_manager.perf_replay_thread_cpu_ms = 0.0;
+  g_manager.perf_replay_thread_cpu_max_ms = 0.0;
+  g_manager.perf_replay_descheduled_ms = 0.0;
+  g_manager.perf_replay_descheduled_max_ms = 0.0;
   g_manager.perf_resim_enter_sync_count = 0;
   g_manager.perf_resim_enter_sync_ms = 0.0;
   g_manager.perf_resim_enter_sync_max_ms = 0.0;
@@ -4292,6 +4348,7 @@ static PrepareFrameResult PrepareQueuedFrame(Core::System& system,
       // Start execution timing after the resimulation transition and input/boundary setup. This
       // measures the guest frame itself instead of charging the first replay frame for SyncGPU.
       g_manager.frame_execution_start = std::chrono::steady_clock::now();
+      g_manager.frame_execution_thread_cpu_start_ns = GetCurrentThreadCpuTimeNanoseconds();
       if (IsDetailedResimProfilingEnabled())
       {
         g_manager.frame_execution_jit_start = GetResimJitCompileStats();
@@ -4359,6 +4416,7 @@ static void ProcessFrameBoundary(const Core::CPUThreadGuard& guard, FrameBoundar
 
   if (g_manager.frame_execution_start)
   {
+    const std::optional<u64> thread_cpu_end_ns = GetCurrentThreadCpuTimeNanoseconds();
     const double elapsed = ElapsedMs(*g_manager.frame_execution_start);
     if (g_manager.frame_execution_resim)
     {
@@ -4367,6 +4425,22 @@ static void ProcessFrameBoundary(const Core::CPUThreadGuard& guard, FrameBoundar
       ++g_manager.perf_replay_exec_count;
       g_manager.perf_replay_exec_ms += elapsed;
       g_manager.perf_replay_exec_max_ms = std::max(g_manager.perf_replay_exec_max_ms, elapsed);
+      if (thread_cpu_end_ns && g_manager.frame_execution_thread_cpu_start_ns &&
+          *thread_cpu_end_ns >= *g_manager.frame_execution_thread_cpu_start_ns)
+      {
+        const double thread_cpu_ms = static_cast<double>(
+                                         *thread_cpu_end_ns -
+                                         *g_manager.frame_execution_thread_cpu_start_ns) /
+                                     1'000'000.0;
+        const double descheduled_ms = std::max(0.0, elapsed - thread_cpu_ms);
+        ++g_manager.perf_replay_thread_cpu_count;
+        g_manager.perf_replay_thread_cpu_ms += thread_cpu_ms;
+        g_manager.perf_replay_thread_cpu_max_ms =
+            std::max(g_manager.perf_replay_thread_cpu_max_ms, thread_cpu_ms);
+        g_manager.perf_replay_descheduled_ms += descheduled_ms;
+        g_manager.perf_replay_descheduled_max_ms =
+            std::max(g_manager.perf_replay_descheduled_max_ms, descheduled_ms);
+      }
       if (IsDetailedResimProfilingEnabled())
       {
         const ResimJitCompileStats jit_now = GetResimJitCompileStats();
@@ -4400,6 +4474,7 @@ static void ProcessFrameBoundary(const Core::CPUThreadGuard& guard, FrameBoundar
       g_manager.visible_frame_pacing_pending = true;
     }
     g_manager.frame_execution_start.reset();
+    g_manager.frame_execution_thread_cpu_start_ns.reset();
   }
 
   MaybeLogPerformance(system);
