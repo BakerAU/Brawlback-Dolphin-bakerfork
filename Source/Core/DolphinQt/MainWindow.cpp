@@ -2074,6 +2074,8 @@ void MainWindow::StartManagedNetPlay()
       disable_project_plus_music_it->second.get<bool>();
   Config::SetCurrent(Config::MAIN_SAVE_NETPLAY_REPLAYS, save_replays);
   Config::SetCurrent(Config::MAIN_FULLSCREEN, start_fullscreen);
+  // Every managed session must start from the same save, so a match never writes its save back.
+  Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, false);
   if (gamecube_memory_card_path && !gamecube_memory_card_path->empty())
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
   if (wii_nand_path && !wii_nand_path->empty())
@@ -2146,7 +2148,7 @@ void MainWindow::StartManagedNetPlay()
     const UICommon::GameFile disc(disc_path);
     if (!disc.IsValid() || disc.GetTitleID() == 0 ||
         WiiSave::ImportForNetplay(*wii_save_data_bin_path, disc.GetTitleID()) !=
-            WiiSave::CopyResult::Success)
+            WiiSave::CopyResult(0))
     {
       FailManagedSession(
           "The configured replay Wii data.bin save is invalid or belongs to another game");
@@ -2346,7 +2348,7 @@ void MainWindow::StartManagedNetPlay()
       else if (*game == "brawl")
       {
         launch_path =
-            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Offline Launcher.dol";
+            File::GetUserPath(D_USER_IDX) + "Launcher" DIR_SEP "vBrawl Netplay Launcher.dol";
       }
       if (!File::Exists(launch_path))
       {
@@ -2409,7 +2411,7 @@ void MainWindow::StartManagedNetPlay()
                      static_cast<int>(replay_si_device));
     }
     auto boot_session_data = std::make_unique<BootSessionData>();
-    boot_session_data->SetBrawlReplay(*replay_path, project_plus);
+    boot_session_data->SetBrawlReplay(*replay_path);
     std::vector<Rollback::BrawlControllerProfile> replay_profiles;
     if (replay_controller_tag && replay_controller_profile && !replay_controller_tag->empty())
     {
@@ -2879,7 +2881,7 @@ void MainWindow::StartManagedNetPlay()
 
   if (!m_managed_session->wii_save_data_bin_path.empty() &&
       WiiSave::ImportForNetplay(m_managed_session->wii_save_data_bin_path,
-                                selected_game.GetTitleID()) != WiiSave::CopyResult::Success)
+                                selected_game.GetTitleID()) != WiiSave::CopyResult(0))
   {
     FailManagedSession("The configured Wii data.bin save is invalid or belongs to another game");
     m_managed_session.reset();
