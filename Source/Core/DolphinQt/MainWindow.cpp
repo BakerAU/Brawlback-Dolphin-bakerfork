@@ -2430,6 +2430,74 @@ void MainWindow::StartManagedNetPlay()
     StartGame(launch_path, ScanForSecondDisc::No, std::move(boot_session_data));
     return;
   }
+
+  if (mode == "offline")
+  {
+    if (match_id)
+      m_managed_session->match_id = *match_id;
+    if (status_path)
+      m_managed_session->status_path = *status_path;
+    // The client names the exact file to boot: a Brawl mod's offline launcher (or its netplay
+    // launcher when it has none), or any other game's disc.
+    if (!match_id || !game || !status_path || !custom_game_path ||
+        !File::Exists(*custom_game_path))
+    {
+      FailManagedSession("The offline game file is missing");
+      return;
+    }
+    const bool has_base_disc = base_disc_path && !base_disc_path->empty();
+    if (has_base_disc && !File::Exists(*base_disc_path))
+    {
+      FailManagedSession("The offline base disc is missing");
+      return;
+    }
+    const bool has_sd_card = custom_sd_card_path && !custom_sd_card_path->empty();
+    if (has_sd_card && !File::Exists(*custom_sd_card_path))
+    {
+      FailManagedSession("The offline SD card is missing");
+      return;
+    }
+    if (gecko_codes_path && !LoadManagedReplayGeckoCodes(*gecko_codes_path))
+    {
+      FailManagedSession("The offline Gecko codes could not be loaded");
+      return;
+    }
+
+    // A launcher chain-loads Dolphin's default ISO.
+    if (has_base_disc)
+      SetManagedDefaultIso(*base_disc_path);
+    // The SD card is part of the matchmaking hash, so offline play must not change it.
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD, has_sd_card);
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD_ENABLE_FOLDER_SYNC, false);
+    Config::SetCurrent(Config::MAIN_ALLOW_SD_WRITES, false);
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD_IMAGE_PATH,
+                       has_sd_card ? *custom_sd_card_path : std::string{});
+    File::SetUserPath(F_WIISDCARDIMAGE_IDX, has_sd_card ? *custom_sd_card_path : std::string{});
+    Config::SetCurrent(Config::NETPLAY_BRAWL_MUSIC_OFF, disable_project_plus_music);
+    // Rush Frame Presentation trades frame pacing for latency, which only helps a netplay session.
+    Config::SetCurrent(Config::MAIN_RUSH_FRAME_PRESENTATION, false);
+    // Managed installations may leave every SI port empty because Gekko reads the local controller
+    // during matches. Offline play has no Gekko session, so port one needs a real controller. Like
+    // the rest of the session's settings, this lasts for this run only.
+    const SerialInterface::SIDevices offline_si_device = Config::Get(Config::GetInfoForSIDevice(0));
+    if (!SerialInterface::SIDevice_IsGCController(offline_si_device))
+    {
+      Config::SetCurrent(Config::GetInfoForSIDevice(0), SerialInterface::SIDEVICE_WIIU_ADAPTER);
+      NOTICE_LOG_FMT(NETPLAY,
+                     "Managed offline: temporarily attached local GameCube port 1 to the adapter "
+                     "(configured SI device={})",
+                     static_cast<int>(offline_si_device));
+    }
+    NOTICE_LOG_FMT(NETPLAY,
+                   "Managed offline: booting '{}' (base disc={}, SD card={}, input delay=0)",
+                   *custom_game_path, has_base_disc ? *base_disc_path : "none",
+                   has_sd_card ? *custom_sd_card_path : "none");
+
+    // No Wii sync data: the session boots on the player's own NAND, which keeps what they save.
+    ReportManagedStatus("preparing");
+    StartGame(*custom_game_path, ScanForSecondDisc::No, std::make_unique<BootSessionData>());
+    return;
+  }
   const auto seat_it = ticket.find("seat");
   const auto players_it = ticket.find("players");
   const auto game_revision_it = ticket.find("game_revision");
