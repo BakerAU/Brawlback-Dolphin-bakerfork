@@ -277,20 +277,24 @@ ValidationResult ValidateTicket(const picojson::value& root)
         !HasInteger(ticket, "internal_resolution", 1, 12) ||
         !HasBool(ticket, "disable_project_plus_music") || !HasBool(ticket, "start_fullscreen") ||
         !HasString(ticket, "gamecube_memory_card_path", true) ||
-        !HasString(ticket, "wii_nand_path", true) || !HasBool(ticket, "save_replays"))
+        !HasString(ticket, "wii_nand_path", true) || !HasBool(ticket, "save_replays") ||
+        !HasInteger(ticket, "input_delay_override", 0, 0))
     {
       return Invalid("Managed offline fields are missing or malformed");
+    }
+    // Offline play keeps the player's own saves; the match saves stay deterministic.
+    if (ticket.at("save_replays").get<bool>() ||
+        !ticket.at("gamecube_memory_card_path").get<std::string>().empty() ||
+        !ticket.at("wii_nand_path").get<std::string>().empty() ||
+        !ticket.at("wii_save_data_bin_path").get<std::string>().empty())
+    {
+      return Invalid("Offline play keeps the player's own saves");
     }
     const std::string& video_backend = ticket.at("video_backend").get<std::string>();
     if (video_backend != "D3D" && video_backend != "D3D12" && video_backend != "Vulkan" &&
         video_backend != "OGL")
     {
       return Invalid("The video backend is invalid");
-    }
-    if (!ticket.at("gamecube_memory_card_path").get<std::string>().empty() &&
-        !ticket.at("wii_nand_path").get<std::string>().empty())
-    {
-      return Invalid("GameCube memory-card and Wii NAND overrides are mutually exclusive");
     }
     if (ticket.at("controller_tag").get<std::string>().empty() !=
         ticket.at("controller_profile").get<std::string>().empty())
@@ -334,34 +338,6 @@ ValidationResult ValidateTicket(const picojson::value& root)
         ticket.at("controller_profile").get<std::string>().empty())
     {
       return Invalid("Replay controller tag and profile must be supplied together");
-    }
-  }
-  else if (mode == "offline")
-  {
-    if (!HasString(ticket, "game_path") || !HasString(ticket, "base_disc_path", true) ||
-        !HasString(ticket, "sd_card_path", true) ||
-        !HasString(ticket, "gecko_codes_path", true) ||
-        !HasInteger(ticket, "aspect_ratio", 0, 5) || !HasString(ticket, "video_backend") ||
-        !HasInteger(ticket, "internal_resolution", 1, 12) ||
-        !HasBool(ticket, "disable_project_plus_music") || !HasBool(ticket, "start_fullscreen") ||
-        !HasBool(ticket, "save_replays") || !HasString(ticket, "gamecube_memory_card_path", true) ||
-        !HasString(ticket, "wii_nand_path", true) ||
-        !HasInteger(ticket, "input_delay_override", 0, 0))
-    {
-      return Invalid("Managed offline fields are missing or malformed");
-    }
-    const std::string& video_backend = ticket.at("video_backend").get<std::string>();
-    if (video_backend != "D3D" && video_backend != "D3D12" && video_backend != "Vulkan" &&
-        video_backend != "OGL")
-    {
-      return Invalid("The video backend is invalid");
-    }
-    // Offline play keeps the player's own saves, so it never names a session save.
-    if (ticket.at("save_replays").get<bool>() ||
-        !ticket.at("gamecube_memory_card_path").get<std::string>().empty() ||
-        !ticket.at("wii_nand_path").get<std::string>().empty())
-    {
-      return Invalid("Offline play keeps the player's own saves");
     }
   }
   else
