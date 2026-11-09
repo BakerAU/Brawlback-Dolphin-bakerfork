@@ -94,6 +94,35 @@ constexpr const char* VALID_REPLAY_TICKET = R"json({
   "wii_nand_path": "",
   "save_replays": false
 })json";
+
+constexpr const char* VALID_OFFLINE_TICKET = R"json({
+  "schema_version": 1,
+  "mode": "offline",
+  "match_id": "offline-fixture",
+  "game": "project-plus",
+  "status_path": "fixture-status.json",
+  "game_path": "Launcher/Project+ Netplay Launcher.dol",
+  "game_id": "ID-Project+ Netplay Launcher",
+  "game_revision": 0,
+  "brawl_iso_path": "fixtures/brawl.iso",
+  "project_plus_sd_path": "fixtures/sd.raw",
+  "sd_card_path": "fixtures/sd.raw",
+  "base_disc_path": "fixtures/brawl.iso",
+  "gecko_codes_path": "fixtures/codes.ini",
+  "wii_save_data_bin_path": "fixtures/save.bin",
+  "replay_game_name": "Project+",
+  "controller_tag": "P1",
+  "controller_profile": "001122",
+  "controller_type": "gamecube",
+  "aspect_ratio": 0,
+  "video_backend": "D3D",
+  "internal_resolution": 1,
+  "disable_project_plus_music": false,
+  "start_fullscreen": false,
+  "gamecube_memory_card_path": "",
+  "wii_nand_path": "fixtures/nand",
+  "save_replays": false
+})json";
 }  // namespace
 
 TEST(ManagedLaunchSchema, AcceptsCanonicalNetplayTicket)
@@ -126,6 +155,19 @@ TEST(ManagedLaunchSchema, ReplayControllerTagAndProfileMustBePaired)
   picojson::value replay = Parse(VALID_REPLAY_TICKET);
   replay.get<picojson::object>()["controller_tag"] = picojson::value{std::string{"P1"}};
   EXPECT_FALSE(ValidateTicket(replay));
+}
+
+TEST(ManagedLaunchSchema, AcceptsOfflineTicketAndRequiresPairedControllerProfile)
+{
+  picojson::value offline = Parse(VALID_OFFLINE_TICKET);
+  EXPECT_TRUE(ValidateTicket(offline));
+
+  offline.get<picojson::object>()["controller_profile"] = picojson::value{std::string{}};
+  EXPECT_FALSE(ValidateTicket(offline));
+
+  offline = Parse(VALID_OFFLINE_TICKET);
+  offline.get<picojson::object>()["controller_type"] = picojson::value{std::string{"dance-pad"}};
+  EXPECT_FALSE(ValidateTicket(offline));
 }
 
 TEST(ManagedLaunchSchema, ReplayRequiresExplicitMusicSetting)
