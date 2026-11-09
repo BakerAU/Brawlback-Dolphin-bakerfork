@@ -48,6 +48,7 @@ class NetPlaySetupDialog;
 class NetworkWidget;
 class RegisterWidget;
 class RenderWidget;
+class ReplayControlBar;
 class SearchBar;
 class SettingsWindow;
 class SkylanderPortalWindow;
@@ -257,6 +258,7 @@ private:
   GameList* m_game_list;
   GameCount* m_game_count;
   RenderWidget* m_render_widget = nullptr;
+  ReplayControlBar* m_replay_control_bar = nullptr;
   bool m_rendering_to_main;
   bool m_stop_confirm_showing = false;
   bool m_stop_requested = false;
