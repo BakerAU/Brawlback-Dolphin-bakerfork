@@ -6,8 +6,13 @@
 add_library(use_pch INTERFACE)
 target_include_directories(use_pch INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
 
-# Uncomment this return to disable PCH
-#return()
+# Compiler caches such as sccache cannot cache MSVC precompiled headers.
+# Keep the forced include when PCH is disabled so source files see the same headers.
+if(CMAKE_DISABLE_PRECOMPILE_HEADERS)
+  target_link_libraries(use_pch INTERFACE fmt::fmt)
+  target_compile_options(use_pch INTERFACE /FIpch.h)
+  return()
+endif()
 
 add_library(build_pch pch.h pch.cpp)
 
