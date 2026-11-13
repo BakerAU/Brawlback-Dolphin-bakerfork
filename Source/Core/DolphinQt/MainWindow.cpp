@@ -2076,7 +2076,7 @@ void MainWindow::StartManagedNetPlay()
   Config::SetCurrent(Config::MAIN_SAVE_NETPLAY_REPLAYS, save_replays);
   Config::SetCurrent(Config::MAIN_FULLSCREEN, start_fullscreen);
   // Networked/replay sessions must start from the same save and never write it back. Offline Play
-  // is a local session, so its isolated GameConfig save remains writable like an ordinary launch.
+  // is a local session on the player's own save, which stays writable like an ordinary launch.
   Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, mode && *mode == "offline");
   if (gamecube_memory_card_path && !gamecube_memory_card_path->empty())
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
@@ -2214,6 +2214,9 @@ void MainWindow::StartManagedNetPlay()
     Config::SetCurrent(Config::MAIN_WII_SD_CARD_IMAGE_PATH, offline_sd.value_or(""));
     Config::SetCurrent(Config::NETPLAY_BRAWL_MUSIC_OFF, disable_project_plus_music);
     File::SetUserPath(F_WIISDCARDIMAGE_IDX, offline_sd.value_or(""));
+    // Rush Frame Presentation trades frame pacing for latency, which only helps a netplay session.
+    // Offline play has no Gekko session either, so its input reaches the game with no delay.
+    Config::SetCurrent(Config::MAIN_RUSH_FRAME_PRESENTATION, false);
 
     const bool use_wiimote = *local_controller_type == "wiimote";
     const SerialInterface::SIDevices configured_gamecube =
@@ -2546,6 +2549,7 @@ void MainWindow::StartManagedNetPlay()
     StartGame(launch_path, ScanForSecondDisc::No, std::move(boot_session_data));
     return;
   }
+
   const auto seat_it = ticket.find("seat");
   const auto players_it = ticket.find("players");
   const auto game_revision_it = ticket.find("game_revision");
