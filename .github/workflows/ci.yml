@@ -1,5 +1,5 @@
 name: Brawlback Dolphin Builder
-run-name: Dolphin Builder
+run-name: nightly (${{ github.sha }})
 
 on:
   push:
