@@ -84,6 +84,7 @@
 #include "Core/NetPlayProto.h"
 #include "Core/NetPlayServer.h"
 #include "Core/Rollback/GekkoRollback.h"
+#include "Core/Rollback/ReplayControls.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/WiiUtils.h"
@@ -133,6 +134,7 @@
 #include "DolphinQt/QtUtils/RunOnObject.h"
 #include "DolphinQt/QtUtils/WindowActivationEventFilter.h"
 #include "DolphinQt/RenderWidget.h"
+#include "DolphinQt/ReplayControlBar.h"
 #include "DolphinQt/ResourcePackManager.h"
 #include "DolphinQt/Resources.h"
 #include "DolphinQt/RiivolutionBootWidget.h"
@@ -404,6 +406,7 @@ MainWindow::~MainWindow()
   AchievementManager::GetInstance().Shutdown();
 #endif  // USE_RETRO_ACHIEVEMENTS
 
+  delete m_replay_control_bar;
   delete m_render_widget;
   delete m_netplay_dialog;
 
@@ -523,6 +526,9 @@ void MainWindow::CreateComponents()
   m_game_count = new GameCount(this);
   m_game_list = new GameList(this);
   m_render_widget = new RenderWidget;
+  m_replay_control_bar = new ReplayControlBar(m_system);
+  connect(m_replay_control_bar, &ReplayControlBar::TogglePauseRequested, this,
+          &MainWindow::TogglePause);
   m_stack = new QStackedWidget(this);
 
   for (int i = 0; i < 4; i++)
@@ -1090,6 +1096,7 @@ void MainWindow::OnStopComplete()
                  "(stop_requested={}, exit_requested={}, managed={})",
                  m_stop_requested, m_exit_requested, m_managed_session.has_value());
   m_stop_requested = false;
+  ReplayControls::RestoreSpeed();
   HideRenderWidget(!m_exit_requested, m_exit_requested);
 #ifdef USE_DISCORD_PRESENCE
   if (!m_netplay_dialog->isVisible())
@@ -1549,10 +1556,14 @@ void MainWindow::ShowRenderWidget()
     m_render_widget->showNormal();
     m_render_widget->restoreGeometry(m_render_widget_geometry);
   }
+
+  m_replay_control_bar->Attach(m_render_widget);
 }
 
 void MainWindow::HideRenderWidget(bool reinit, bool is_exit)
 {
+  m_replay_control_bar->Detach();
+
   if (m_rendering_to_main)
   {
     // Remove the widget from the stack and reparent it to nullptr, so that it can draw
@@ -2076,7 +2087,7 @@ void MainWindow::StartManagedNetPlay()
   Config::SetCurrent(Config::MAIN_SAVE_NETPLAY_REPLAYS, save_replays);
   Config::SetCurrent(Config::MAIN_FULLSCREEN, start_fullscreen);
   // Networked/replay sessions must start from the same save and never write it back. Offline Play
-  // is a local session, so its isolated GameConfig save remains writable like an ordinary launch.
+  // is a local session on the player's own save, which stays writable like an ordinary launch.
   Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, mode && *mode == "offline");
   if (gamecube_memory_card_path && !gamecube_memory_card_path->empty())
     Config::SetCurrent(Config::MAIN_MEMCARD_A_PATH, *gamecube_memory_card_path);
@@ -2214,6 +2225,9 @@ void MainWindow::StartManagedNetPlay()
     Config::SetCurrent(Config::MAIN_WII_SD_CARD_IMAGE_PATH, offline_sd.value_or(""));
     Config::SetCurrent(Config::NETPLAY_BRAWL_MUSIC_OFF, disable_project_plus_music);
     File::SetUserPath(F_WIISDCARDIMAGE_IDX, offline_sd.value_or(""));
+    // Rush Frame Presentation trades frame pacing for latency, which only helps a netplay session.
+    // Offline play has no Gekko session either, so its input reaches the game with no delay.
+    Config::SetCurrent(Config::MAIN_RUSH_FRAME_PRESENTATION, false);
 
     const bool use_wiimote = *local_controller_type == "wiimote";
     const SerialInterface::SIDevices configured_gamecube =
@@ -2546,6 +2560,7 @@ void MainWindow::StartManagedNetPlay()
     StartGame(launch_path, ScanForSecondDisc::No, std::move(boot_session_data));
     return;
   }
+
   const auto seat_it = ticket.find("seat");
   const auto players_it = ticket.find("players");
   const auto game_revision_it = ticket.find("game_revision");

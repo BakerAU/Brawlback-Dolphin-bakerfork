@@ -43,7 +43,6 @@ jobs:
       with:
         version: v0.16.0
     - name: Configure CMake
-      # Ninja supports compiler launchers; MSBuild does not.
       run: >-
         cmake -S . -B build -G Ninja
         "-DCMAKE_TOOLCHAIN_FILE=CMake/DolphinToolchain.cmake"
@@ -394,16 +393,15 @@ jobs:
         pattern: Brawlback-Dolphin-*-x86_64
         path: release
         merge-multiple: true
-    - name: Update release metadata
+    - name: Publish nightly release
       run: |
+        TAG="nightly-$(date -u +%Y-%m-%d)-${BUILD_SHA:0:7}"
         git log -1 --format=%B "$BUILD_SHA" > release-notes.md
-        flags=(--title "nightly ($BUILD_SHA)" --notes-file release-notes.md --prerelease --latest=false)
+        flags=(--title "$TAG" --notes-file release-notes.md --prerelease --latest=false)
 
-        git tag --force nightly "$BUILD_SHA"
-        git push --force origin refs/tags/nightly
-        if gh release view nightly >/dev/null 2>&1; then
-          gh release upload nightly release/*.zip release/*.zip.sha256 --clobber
-          gh release edit nightly "${flags[@]}"
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          gh release upload "$TAG" release/*.zip release/*.zip.sha256 --clobber
+          gh release edit "$TAG" "${flags[@]}"
         else
-          gh release create nightly release/*.zip release/*.zip.sha256 --verify-tag "${flags[@]}"
+          gh release create "$TAG" release/*.zip release/*.zip.sha256 --target "$BUILD_SHA" "${flags[@]}"
         fi

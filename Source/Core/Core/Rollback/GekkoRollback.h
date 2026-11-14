@@ -141,4 +141,12 @@ bool IsNetplayReplayPlaying();
 bool IsNetplayReplayInputActive();
 void StopNetplayReplay();
 
+struct NetplayReplayPlaybackPosition
+{
+  u64 submitted_frames = 0;
+  u64 total_frames = 0;
+  double frames_per_second = 0.0;
+};
+NetplayReplayPlaybackPosition GetNetplayReplayPlaybackPosition();
+
 }  // namespace Rollback

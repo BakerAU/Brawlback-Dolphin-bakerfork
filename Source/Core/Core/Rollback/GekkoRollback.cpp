@@ -626,7 +626,9 @@ struct GekkoManager
   std::string netplay_replay_game_key;
   std::map<s32, std::vector<u8>> netplay_replay_frames;
   std::vector<std::pair<s32, std::vector<u8>>> netplay_replay_playback_frames;
-  std::size_t netplay_replay_playback_index = 0;
+  std::atomic<std::size_t> netplay_replay_playback_index{0};
+  std::atomic<u64> netplay_replay_playback_total{0};
+  std::atomic<double> netplay_replay_frame_rate{0.0};
   std::vector<std::pair<s32, WireInput>> replay_local_inputs;
   std::vector<ControllerType> netplay_replay_controller_types;
   std::vector<std::pair<s32, std::vector<u8>>> replay_expected_inputs;
@@ -2228,6 +2230,8 @@ bool InstallNetplayReplay(ParsedNetplayReplay replay)
       header.game_key.data(), static_cast<std::size_t>(game_key_end - header.game_key.begin()));
   g_manager.netplay_replay_playback_frames = std::move(replay.frames);
   g_manager.netplay_replay_playback_index = 0;
+  g_manager.netplay_replay_playback_total.store(g_manager.netplay_replay_playback_frames.size(),
+                                                std::memory_order_relaxed);
   g_manager.netplay_replay_initial_rtc = header.initial_rtc;
   g_manager.netplay_replay_initial_digest.frame = header.first_frame;
   g_manager.netplay_replay_initial_digest.root = header.initial_root;
@@ -2324,6 +2328,13 @@ bool IsNetplayReplayPlaying()
   return g_manager.netplay_replay_playing.load(std::memory_order_relaxed);
 }
 
+NetplayReplayPlaybackPosition GetNetplayReplayPlaybackPosition()
+{
+  return {g_manager.netplay_replay_playback_index.load(std::memory_order_relaxed),
+          g_manager.netplay_replay_playback_total.load(std::memory_order_relaxed),
+          g_manager.netplay_replay_frame_rate.load(std::memory_order_relaxed)};
+}
+
 bool IsNetplayReplayInputActive()
 {
   std::lock_guard lk(g_manager.mutex);
@@ -2338,6 +2349,8 @@ void StopNetplayReplay()
   g_manager.netplay_replay_frames.clear();
   g_manager.netplay_replay_playback_frames.clear();
   g_manager.netplay_replay_playback_index = 0;
+  g_manager.netplay_replay_playback_total.store(0, std::memory_order_relaxed);
+  g_manager.netplay_replay_frame_rate.store(0.0, std::memory_order_relaxed);
   g_manager.netplay_replay_initial_rtc = 0;
   g_manager.netplay_replay_initial_digest = {};
   g_manager.netplay_replay_initial_digest_valid = false;
@@ -4835,9 +4848,11 @@ static bool SubmitNetplayReplayInputs()
     gekko_add_local_input(g_manager.session, handle, &wire);
   }
   ++g_manager.netplay_replay_playback_index;
+  g_manager.netplay_replay_frame_rate.store(system.GetVideoInterface().GetTargetRefreshRate(),
+                                            std::memory_order_relaxed);
   ++g_manager.local_input_frame;
   DEBUG_LOG_FMT(CORE, "Netplay Replay: submitted recorded frame {} to GekkoNet ({}/{})", frame,
-                g_manager.netplay_replay_playback_index,
+                g_manager.netplay_replay_playback_index.load(),
                 g_manager.netplay_replay_playback_frames.size());
   return true;
 }
