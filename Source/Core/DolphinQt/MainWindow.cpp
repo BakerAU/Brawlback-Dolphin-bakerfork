@@ -2236,16 +2236,13 @@ void MainWindow::StartManagedNetPlay()
         SerialInterface::SIDevice_IsGCController(configured_gamecube) ?
             configured_gamecube :
             SerialInterface::SIDEVICE_GC_CONTROLLER;
-    for (int port = 0; port < SerialInterface::MAX_SI_CHANNELS; ++port)
-    {
-      Config::SetCurrent(Config::GetInfoForSIDevice(port),
-                         !use_wiimote && port == 0 ? local_gamecube :
-                                                   SerialInterface::SIDEVICE_NONE);
-      Config::SetCurrent(Config::GetInfoForWiimoteSource(port),
-                         use_wiimote && port == 0 ? WiimoteSource::Emulated :
-                                                  WiimoteSource::None);
-    }
-    NOTICE_LOG_FMT(NETPLAY, "Managed offline: mapped {} to local port 1",
+    // Port 1 takes the player's chosen controller type. Ports 2-4 keep their configured devices
+    // (the GameCube adapter by default), so local multiplayer works offline.
+    Config::SetCurrent(Config::GetInfoForSIDevice(0),
+                       use_wiimote ? SerialInterface::SIDEVICE_NONE : local_gamecube);
+    Config::SetCurrent(Config::GetInfoForWiimoteSource(0),
+                       use_wiimote ? WiimoteSource::Emulated : WiimoteSource::None);
+    NOTICE_LOG_FMT(NETPLAY, "Managed offline: mapped {} to local port 1; ports 2-4 as configured",
                    use_wiimote ? "emulated Wii Remote" : "GameCube controller");
 
     if (gecko_codes_path && !LoadManagedGeckoCodes(*gecko_codes_path))
