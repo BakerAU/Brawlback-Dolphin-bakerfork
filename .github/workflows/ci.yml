@@ -399,9 +399,13 @@ jobs:
         git log -1 --format=%B "$BUILD_SHA" > release-notes.md
         flags=(--title "$TAG" --notes-file release-notes.md --prerelease --latest=false)
 
-        if gh release view "$TAG" >/dev/null 2>&1; then
+        if prerelease=$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease); then
+          if [[ "$prerelease" == false ]]; then
+            echo "$TAG has already been promoted to stable."
+            exit 0
+          fi
           gh release upload "$TAG" release/*.zip release/*.zip.sha256 --clobber
-          gh release edit "$TAG" "${flags[@]}"
+          gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md
         else
           gh release create "$TAG" release/*.zip release/*.zip.sha256 --target "$BUILD_SHA" "${flags[@]}"
         fi
