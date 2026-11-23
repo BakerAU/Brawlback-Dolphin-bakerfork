@@ -88,11 +88,9 @@ struct ResimJitMemoryStats
   u64 write_calls = 0;
   u64 write_nanoseconds = 0;
   std::array<u64, static_cast<std::size_t>(ResimJitMemoryRegion::Count)> read_region_calls{};
-  std::array<u64, static_cast<std::size_t>(ResimJitMemoryRegion::Count)>
-      read_region_nanoseconds{};
+  std::array<u64, static_cast<std::size_t>(ResimJitMemoryRegion::Count)> read_region_nanoseconds{};
   std::array<u64, static_cast<std::size_t>(ResimJitMemoryRegion::Count)> write_region_calls{};
-  std::array<u64, static_cast<std::size_t>(ResimJitMemoryRegion::Count)>
-      write_region_nanoseconds{};
+  std::array<u64, static_cast<std::size_t>(ResimJitMemoryRegion::Count)> write_region_nanoseconds{};
 };
 
 enum class ResimEventCategory : u8
@@ -219,6 +217,8 @@ public:
   void ExpandSlots(std::size_t slots);
   // Serialized non-RAM state from the most recent Save, for determinism diagnostics.
   std::span<const u8> LastState() const;
+  // GPU-owner-thread state from the most recent split dual-core snapshot.
+  std::span<const u8> LastVideoState() const;
   const State::RollbackStateLayout& LastStateLayout() const;
   std::span<const u8> StateForFrame(s64 frame) const;
   const EFBRollbackAuditCapture* EFBAuditForFrame(s64 frame) const;

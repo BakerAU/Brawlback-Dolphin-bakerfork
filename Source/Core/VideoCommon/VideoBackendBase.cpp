@@ -270,13 +270,15 @@ void VideoBackendBase::PopulateBackendInfo(const WindowSystemInfo& wsi)
   g_Config.VerifyValidity();
 }
 
-void VideoBackendBase::DoState(PointerWrap& p,
-                               std::array<std::size_t, 18>* rollback_section_ends,
+void VideoBackendBase::DoState(PointerWrap& p, std::array<std::size_t, 18>* rollback_section_ends,
                                u8* rollback_layout_base)
 {
   auto& system = Core::System::GetInstance();
   if (VideoCommon_UsesSplitRollbackVideoState())
   {
+    // SnapshotRing freezes the deterministic GPU worker at the exact preprocessing boundary
+    // before entering the CPU-state serializer. Keep CPU-owned FIFO, CommandProcessor and
+    // PixelEngine state on this thread; only decoded GPU state belongs in the worker capture.
     VideoCommon_DoStateRollbackCPU(p);
     return;
   }

@@ -24,10 +24,10 @@
 #include "VideoCommon/VertexLoaderManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VertexShaderManager.h"
+#include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/Widescreen.h"
 #include "VideoCommon/XFMemory.h"
 #include "VideoCommon/XFStateManager.h"
-#include "VideoCommon/VideoBackendBase.h"
 
 #include <atomic>
 #include "Common/Logging/Log.h"
@@ -37,6 +37,7 @@ static std::atomic<bool> s_skip_present{false};
 static std::atomic<bool> s_rollback_snapshot{false};
 static std::atomic<bool> s_snapshot_redisplays{false};
 static std::atomic<bool> s_split_rollback_video_state{false};
+static thread_local int s_fifo_decode_skip_render = -1;
 
 void VideoCommon_SetSplitRollbackVideoState(bool split)
 {
@@ -90,10 +91,16 @@ void VideoCommon_DoStateRollbackGPU(PointerWrap& p)
 
   if (p.IsReadMode())
   {
+    // The queued capture drains the GPU exactly to the CPU preprocessing boundary. Both parsers
+    // therefore resume from the same decoded CP state, matching Dolphin's synchronized savestate
+    // invariant.
     CopyPreprocessCPStateFromMain();
     BPReload();
     VertexLoaderManager::MarkAllDirty();
   }
+
+  if (!p.IsMeasureMode())
+    g_gfx->Flush();
 }
 
 void VideoCommon_SetRollbackSnapshot(bool snapshot)
@@ -123,9 +130,26 @@ void VideoCommon_SetSkipRender(bool skip)
   s_skip_render.store(skip, std::memory_order_relaxed);
 }
 
+void VideoCommon_SetSkipPresent(bool skip)
+{
+  s_skip_present.store(skip, std::memory_order_relaxed);
+}
+
 bool VideoCommon_IsSkippingRender()
 {
+  if (s_fifo_decode_skip_render >= 0)
+    return s_fifo_decode_skip_render != 0;
   return s_skip_render.load(std::memory_order_relaxed);
+}
+
+void VideoCommon_SetFifoDecodeSkipRender(bool skip)
+{
+  s_fifo_decode_skip_render = skip ? 1 : 0;
+}
+
+void VideoCommon_ClearFifoDecodeSkipRender()
+{
+  s_fifo_decode_skip_render = -1;
 }
 
 bool VideoCommon_IsSkippingPresent()

@@ -2245,6 +2245,13 @@ bool NetPlayClient::StartGame(const std::string& path)
     // Managed Brawlback sessions use Dolphin's deterministic dual-core CPU/GPU execution model.
     // This is boot-local and does not alter the user's persistent Dolphin configuration.
     boot_net_settings.cpu_thread = true;
+    // Nothing the host GPU computes may reach guest RAM or CPU registers: in dual core those
+    // readbacks/writes happen asynchronously relative to CPU snapshots and cause desyncs.
+    boot_net_settings.efb_access_enable = false;
+    boot_net_settings.bbox_enable = false;
+    boot_net_settings.perf_queries_enable = false;
+    boot_net_settings.efb_to_texture_enable = true;
+    boot_net_settings.xfb_to_texture_enable = true;
     for (int seat = 1; seat <= m_managed_config->player_count; ++seat)
     {
       const auto controller = m_managed_config->controller_types[seat - 1];

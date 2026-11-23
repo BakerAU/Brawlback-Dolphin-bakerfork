@@ -3,8 +3,11 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
+#include <deque>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -13,6 +16,7 @@
 #include "Common/Config/Config.h"
 #include "Common/Event.h"
 #include "Common/Flag.h"
+#include "Common/Functional.h"
 
 class PointerWrap;
 
@@ -59,10 +63,7 @@ public:
   void RestoreState(bool was_running);
   void UpdateWantDeterminism(bool want);
   bool UseDeterministicGPUThread() const { return m_use_deterministic_gpu_thread; }
-  bool UseDeterministicGPUThreadForDecoding() const
-  {
-    return m_use_deterministic_gpu_thread;
-  }
+  bool UseDeterministicGPUThreadForDecoding() const { return m_use_deterministic_gpu_thread; }
   bool UseSyncGPU() const { return m_config_sync_gpu; }
 
   // In deterministic GPU thread mode this waits for the GPU to be done with pending work.
@@ -77,17 +78,20 @@ public:
 
   void FlushGpu();
   void RunGpu();
-  void WakeGpuForBlockingRequest();
-  void SetRollbackSnapshotExecutionSuspended(bool suspended);
-  // A rollback correction batch keeps deterministic FIFO decoding on the GPU worker. Orca
-  // save/load barriers drain and suspend that worker at each exact snapshot boundary, while the
-  // corrected frame between boundaries may overlap CPU/JIT and FIFO execution normally.
-  bool BeginRollbackBatchExecution();
-  void EndRollbackBatchExecution();
-  bool IsRollbackBatchExecutionActive() const
-  {
-    return m_rollback_batch_gpu_execution.load(std::memory_order_acquire);
-  }
+  void WakeGpuThread();
+  // Deterministic dual core, CPU thread: runs `capture(true)` on the video thread once it has
+  // executed every command the CPU has preprocessed so far, without waiting for it. If the
+  // capture is dropped instead (shutdown, normal savestate load, rollback load), it is called
+  // with false.
+  void QueueRollbackVideoCapture(Common::MoveOnlyFunction<void(bool)> capture);
+  // Deterministic dual core, CPU thread: switches the video thread's vertex-skip disposition at
+  // the current preprocessing command position, without stalling the CPU thread.
+  void QueueRollbackSkipRender(bool skip_render);
+  // Waits until the video thread is idle: every queued command and capture has run (unless
+  // emulation is paused, when the video thread does nothing).
+  void WaitForGpuThreadIdle();
+  // Drops captures that have not run yet, calling each with false.
+  void CancelRollbackVideoCaptures();
   void GpuMaySleep();
   void RunGpuLoop();
   void ExitGpuLoop();
@@ -95,6 +99,14 @@ public:
   void ResetVideoBuffer();
 
 private:
+  struct RollbackVideoCapture
+  {
+    u8* position = nullptr;
+    std::optional<bool> set_skip_render;
+    Common::MoveOnlyFunction<void(bool)> capture;
+  };
+
+  void ProcessRollbackVideoCaptures(const u8* write_ptr);
   void RefreshConfig();
   void ReadDataFromFifo(u32 read_ptr);
   void ReadDataFromFifoOnCPU(u32 read_ptr);
@@ -103,17 +115,23 @@ private:
   static void SyncGPUCallback(Core::System& system, u64 ticks, s64 cyclesLate);
 
   static constexpr u32 FIFO_SIZE = 2 * 1024 * 1024;
+  // Deterministic dual core copies display lists and indexed XF loads into this auxiliary buffer
+  // for the GPU thread. At 2 MB, Brawl overflows it roughly every 4th frame and stalls the CPU on
+  // a full SyncGPU(AuxSpace) backlog drain; 8 MB avoids those periodic stalls (not in savestates).
+  static constexpr u32 AUX_FIFO_SIZE = 8 * 1024 * 1024;
 
   Common::BlockingLoop m_gpu_mainloop;
 
   Common::Flag m_emu_running_state;
-  std::atomic<bool> m_rollback_snapshot_execution_suspended{false};
-  std::atomic<bool> m_rollback_batch_gpu_execution{false};
+  std::mutex m_rollback_video_capture_mutex;
+  std::mutex m_rollback_video_capture_run_mutex;
+  std::deque<RollbackVideoCapture> m_rollback_video_captures;
+  std::atomic<bool> m_rollback_video_captures_pending{false};
   std::vector<u8> m_rollback_fifo_tail;
   bool m_rollback_fifo_restore_pending = false;
 
   // Most of this array is unlikely to be faulted in...
-  u8 m_fifo_aux_data[FIFO_SIZE]{};
+  u8 m_fifo_aux_data[AUX_FIFO_SIZE]{};
   u8* m_fifo_aux_write_ptr = nullptr;
   u8* m_fifo_aux_read_ptr = nullptr;
 

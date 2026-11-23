@@ -23,7 +23,13 @@ bool VideoCommon_UsesSplitRollbackVideoState();
 // vertex loading, draws, copies, clears and presentation are skipped. Texture-only copies still
 // write their placeholder, so RAM matches too.
 void VideoCommon_SetSkipRender(bool skip);
+void VideoCommon_SetSkipPresent(bool skip);
 bool VideoCommon_IsSkippingRender();
+// The deterministic GPU worker can consume FIFO segments after the CPU has left resimulation.
+// Preserve the render disposition attached to each command-positioned segment instead of using
+// the CPU thread's current global mode.
+void VideoCommon_SetFifoDecodeSkipRender(bool skip);
+void VideoCommon_ClearFifoDecodeSkipRender();
 // Historical replay frames are not exposed to the host window.
 bool VideoCommon_IsSkippingPresent();
 
