@@ -1131,12 +1131,15 @@ bool SnapshotRing::LoadSlot(Core::System& system, s64 frame, bool redisplay)
     return false;
   }
   auto& fifo = system.GetFifo();
+  const bool target_video_ready =
+      !m_audit_video && !redisplay && slot->split_video_state && slot->video_snapshot &&
+      slot->video_snapshot->state.load(std::memory_order_acquire) == VideoCaptureState::Ready;
   if (slot->split_video_state && !redisplay)
   {
-    // Drain the live GPU cleanly up to the frame boundary instead of aborting mid-draw.
-    // Brawl's BeginField (half-line 42) occurs after VBlank EFB clear and early frame draw calls;
-    // aborting mid-frame or clearing EFB at BeginField causes flashing on the resumed live frame.
-    fifo.BeginRollbackBatchExecution(/*allow_abort=*/false);
+    // Fast rollback drain: when the target video snapshot is already Ready, skip drawing discarded
+    // live frames up to the final preprocessed XFB copy+clear (GXCopyDisp), then run that clear
+    // and render only the post-clear tail before BeginField (zero flashing, ~1 ms faster load).
+    fifo.BeginRollbackBatchExecution(/*allow_fast_drain=*/target_video_ready);
   }
   const bool batch_active = fifo.IsRollbackBatchExecutionActive();
   SnapshotExecutionBarrier execution_barrier(system, /*synchronize_gpu=*/!batch_active);

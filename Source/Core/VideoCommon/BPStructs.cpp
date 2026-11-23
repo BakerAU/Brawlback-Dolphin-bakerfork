@@ -270,6 +270,9 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
     srcRect.bottom = bpmem.copyTexSrcXY.y + bpmem.copyTexSrcWH.y + 1;
 
     const UPE_Copy PE_copy = bpmem.triggerEFBCopy;
+    const bool finish_skip_drain =
+        (PE_copy.copy_to_xfb == 1 && PE_copy.clear == 1) &&
+        Core::System::GetInstance().GetFifo().NoteExecutedXfbClear();
 
     // Since the copy X and Y coordinates/sizes are 10-bit, the game can configure a copy region up
     // to 1024x1024. Hardware tests have found that the number of bytes written does not depend on
@@ -301,6 +304,11 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
           g_bounding_box->Disable(pixel_shader_manager);
         }
 
+        if (finish_skip_drain)
+        {
+          VideoCommon_SetFifoDecodeSkipRender(false);
+          BPReload();
+        }
         return;
       }
 
@@ -388,6 +396,15 @@ static void BPWritten(PixelShaderManager& pixel_shader_manager, XFStateManager& 
           }
         }
       }
+    }
+
+    // Fast rollback drain ends right before the final live XFB clear so host BP state is reloaded,
+    // the exact game-configured clear runs, and any post-clear draws before BeginField render
+    // cleanly into the EFB.
+    if (finish_skip_drain)
+    {
+      VideoCommon_SetFifoDecodeSkipRender(false);
+      BPReload();
     }
 
     // Clear the rectangular region after copying it.
@@ -865,6 +882,13 @@ void LoadBPRegPreprocess(u8 reg, u32 value, int cycles_into_future)
   case BPMEM_PE_TOKEN_INT_ID:  // Pixel Engine Interrupt Token ID
     system.GetPixelEngine().SetToken(newval & 0xffff, true, cycles_into_future);
     break;
+  case BPMEM_TRIGGER_EFB_COPY:
+  {
+    const UPE_Copy pe_copy{.Hex = newval};
+    if (pe_copy.copy_to_xfb == 1 && pe_copy.clear == 1)
+      system.GetFifo().NotePreprocessedXfbClear();
+    break;
+  }
   }
 }
 

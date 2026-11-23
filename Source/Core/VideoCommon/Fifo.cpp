@@ -74,6 +74,9 @@ void FifoManager::DoState(PointerWrap& p)
     m_rollback_abort_decode.store(false, std::memory_order_release);
     m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
     m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+    m_pp_xfb_clear_count.store(0, std::memory_order_release);
+    m_gpu_xfb_clear_count.store(0, std::memory_order_release);
+    m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
     m_rollback_aborted_live_frame = false;
     CancelRollbackVideoCaptures();
     VideoCommon_ClearFifoDecodeSkipRender();
@@ -140,6 +143,9 @@ void FifoManager::ApplyRollbackFifoState(bool on_gpu_thread)
   m_video_buffer_pp_read_ptr = m_video_buffer;
   m_video_buffer_write_ptr = m_video_buffer + tail;
   m_video_buffer_seen_ptr = m_video_buffer;
+  m_pp_xfb_clear_count.store(0, std::memory_order_release);
+  m_gpu_xfb_clear_count.store(0, std::memory_order_release);
+  m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
 }
 
 void FifoManager::PauseAndLock()
@@ -178,6 +184,9 @@ void FifoManager::Init()
   m_rollback_abort_decode.store(false, std::memory_order_release);
   m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
   m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+  m_pp_xfb_clear_count.store(0, std::memory_order_release);
+  m_gpu_xfb_clear_count.store(0, std::memory_order_release);
+  m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
   m_rollback_aborted_live_frame = false;
   ResetVideoBuffer();
   if (m_system.IsDualCoreMode())
@@ -193,6 +202,9 @@ void FifoManager::Shutdown()
   m_rollback_abort_decode.store(false, std::memory_order_release);
   m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
   m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+  m_pp_xfb_clear_count.store(0, std::memory_order_release);
+  m_gpu_xfb_clear_count.store(0, std::memory_order_release);
+  m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
   m_rollback_aborted_live_frame = false;
   CancelRollbackVideoCaptures();
 
@@ -397,6 +409,9 @@ void FifoManager::ResetVideoBuffer()
   m_video_buffer_pp_read_ptr = m_video_buffer;
   m_fifo_aux_write_ptr = m_fifo_aux_data;
   m_fifo_aux_read_ptr = m_fifo_aux_data;
+  m_pp_xfb_clear_count.store(0, std::memory_order_release);
+  m_gpu_xfb_clear_count.store(0, std::memory_order_release);
+  m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
 }
 
 // Description: Main FIFO update loop
@@ -622,6 +637,27 @@ void FifoManager::CancelRollbackVideoCaptures()
   }
 }
 
+void FifoManager::NotePreprocessedXfbClear()
+{
+  m_pp_xfb_clear_count.fetch_add(1, std::memory_order_release);
+}
+
+bool FifoManager::NoteExecutedXfbClear()
+{
+  if (!m_use_deterministic_gpu_thread ||
+      m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+    return false;
+
+  const u64 executed = m_gpu_xfb_clear_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+  const u64 target = m_rollback_drain_target_xfb_clear.load(std::memory_order_acquire);
+  if (target != 0 && executed >= target)
+  {
+    m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
+    return true;
+  }
+  return false;
+}
+
 bool FifoManager::DecodeFifoChunked(u8* end_ptr)
 {
   constexpr std::size_t BASE_DECODE_CHUNK = 8192;
@@ -631,9 +667,23 @@ bool FifoManager::DecodeFifoChunked(u8* end_ptr)
     if (m_rollback_abort_decode.load(std::memory_order_acquire) ||
         m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
       return true;
+
+    // Fast rollback drain: skip drawing discarded live frame commands up to the final preprocessed
+    // XFB copy+clear (GXCopyDisp), then resume rendering immediately after that clear so post-clear
+    // draws before the frame boundary (e.g. Brawl half-lines 0..42) populate the EFB cleanly.
+    const u64 drain_target = m_rollback_drain_target_xfb_clear.load(std::memory_order_acquire);
+    if (drain_target != 0 && !VideoCommon_IsSkippingRender() &&
+        m_gpu_xfb_clear_count.load(std::memory_order_relaxed) < drain_target)
+    {
+      g_vertex_manager->Flush();
+      VideoCommon_SetFifoDecodeSkipRender(true);
+    }
+
     u8* const start = m_video_buffer_read_ptr;
     const std::size_t remaining = static_cast<std::size_t>(end_ptr - start);
-    u8* const chunk_end = start + std::min(remaining, chunk_size);
+    const std::size_t step =
+        VideoCommon_IsSkippingRender() ? remaining : std::min(remaining, chunk_size);
+    u8* const chunk_end = start + step;
     u8* const next = OpcodeDecoder::RunFifo(DataReader(start, chunk_end), nullptr);
     m_video_buffer_read_ptr = next;
     if (next > start)
@@ -649,7 +699,7 @@ bool FifoManager::DecodeFifoChunked(u8* end_ptr)
          m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
 }
 
-bool FifoManager::BeginRollbackBatchExecution(bool allow_abort)
+bool FifoManager::BeginRollbackBatchExecution(bool allow_fast_drain)
 {
   if (!m_system.IsDualCoreMode() || !m_use_deterministic_gpu_thread)
     return false;
@@ -657,32 +707,23 @@ bool FifoManager::BeginRollbackBatchExecution(bool allow_abort)
   if (m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
     return true;
 
-  if (allow_abort)
+  if (allow_fast_drain)
   {
-    // Stop GPU decoding first via m_rollback_abort_decode while keeping
-    // UseDeterministicGPUThreadForDecoding() true until the GPU thread has completely exited
-    // OpcodeDecoder::RunFifo() and flushed any buffered vertices.
-    m_rollback_abort_decode.store(true, std::memory_order_release);
+    // Target video snapshot is already Ready. Arm fast skip-drain BEFORE cancelling captures so an
+    // in-flight capture decode immediately switches to skip-render up to the final XFB copy+clear.
+    const u64 pp_clears = m_pp_xfb_clear_count.load(std::memory_order_acquire);
+    if (m_gpu_xfb_clear_count.load(std::memory_order_acquire) < pp_clears)
+      m_rollback_drain_target_xfb_clear.store(pp_clears, std::memory_order_release);
     CancelRollbackVideoCaptures();
-    if (m_gpu_mainloop.IsRunning())
-    {
-      AsyncRequests::GetInstance()->PushBlockingEvent([this] {
-        g_vertex_manager->Flush();
-        if (m_video_buffer_read_ptr < m_video_buffer_pp_read_ptr)
-          m_rollback_aborted_live_frame = true;
-        m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
-      });
-    }
-    m_rollback_batch_cpu_execution.store(true, std::memory_order_release);
-    m_rollback_abort_decode.store(false, std::memory_order_release);
-    return true;
   }
 
-  // Target video capture is not ready yet (or running ahead): drain the GPU cleanly first.
+  // Drain the GPU cleanly through any post-clear draws up to the frame boundary.
   SyncGPU(SyncGPUReason::Other, true);
+  m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
   if (m_gpu_mainloop.IsRunning())
   {
     AsyncRequests::GetInstance()->PushBlockingEvent([this] {
+      VideoCommon_SetFifoDecodeSkipRender(false);
       g_vertex_manager->Flush();
       m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
     });
@@ -708,10 +749,13 @@ void FifoManager::EndRollbackBatchExecution()
   m_video_buffer_pp_read_ptr = m_video_buffer;
   m_video_buffer_write_ptr.store(m_video_buffer + tail, std::memory_order_release);
   m_video_buffer_seen_ptr.store(m_video_buffer + tail, std::memory_order_release);
+  m_pp_xfb_clear_count.store(0, std::memory_order_release);
+  m_gpu_xfb_clear_count.store(0, std::memory_order_release);
+  m_rollback_drain_target_xfb_clear.store(0, std::memory_order_release);
 
   // Batch decoding updated authoritative GPU state directly. Re-seed the deterministic
   // preprocessor and gate GPU FIFO decoding behind m_rollback_gpu_reload_pending until the GPU
-  // thread clears any aborted EFB and executes BPReload() before decoding live frame commands.
+  // thread executes BPReload() before decoding live frame commands.
   CopyPreprocessCPStateFromMain();
   VertexLoaderManager::MarkAllDirty();
   const bool clear_aborted_efb = m_rollback_aborted_live_frame;
@@ -780,8 +824,15 @@ void FifoManager::ProcessRollbackVideoCaptures(const u8* write_ptr)
     }
     if (capture.capture)
     {
-      g_vertex_manager->Flush();
-      capture.capture(true);
+      if (m_rollback_drain_target_xfb_clear.load(std::memory_order_acquire) != 0)
+      {
+        capture.capture(false);
+      }
+      else
+      {
+        g_vertex_manager->Flush();
+        capture.capture(true);
+      }
     }
     if (capture.set_skip_render.has_value())
     {

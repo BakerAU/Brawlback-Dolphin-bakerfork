@@ -100,8 +100,10 @@ public:
   // (no aux-buffer display-list copies, no double FIFO decode, no GPU thread contention).
   // When `allow_abort` is true (target slot's video snapshot is already Ready), interrupts any
   // discarded in-flight live frame at chunk boundaries and marks EFB for a clean clear on exit.
-  bool BeginRollbackBatchExecution(bool allow_abort = false);
+  bool BeginRollbackBatchExecution(bool allow_fast_drain = false);
   void EndRollbackBatchExecution();
+  void NotePreprocessedXfbClear();
+  bool NoteExecutedXfbClear();
   bool IsRollbackBatchExecutionActive() const
   {
     return m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
@@ -145,6 +147,9 @@ private:
   std::atomic<bool> m_rollback_abort_decode{false};
   std::atomic<bool> m_rollback_batch_cpu_execution{false};
   std::atomic<bool> m_rollback_gpu_reload_pending{false};
+  std::atomic<u64> m_pp_xfb_clear_count{0};
+  std::atomic<u64> m_gpu_xfb_clear_count{0};
+  std::atomic<u64> m_rollback_drain_target_xfb_clear{0};
   bool m_rollback_aborted_live_frame = false;
   std::vector<u8> m_rollback_fifo_tail;
   bool m_rollback_fifo_restore_pending = false;
