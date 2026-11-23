@@ -1352,6 +1352,7 @@ void MainWindow::FullScreen()
   else
   {
     m_render_widget->showFullScreen();
+    m_replay_control_bar->Attach(m_render_widget);
   }
 }
 
