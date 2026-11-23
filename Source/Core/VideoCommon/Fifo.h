@@ -61,8 +61,7 @@ public:
   bool UseDeterministicGPUThread() const { return m_use_deterministic_gpu_thread; }
   bool UseDeterministicGPUThreadForDecoding() const
   {
-    return m_use_deterministic_gpu_thread &&
-           !m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
+    return m_use_deterministic_gpu_thread;
   }
   bool UseSyncGPU() const { return m_config_sync_gpu; }
 
@@ -80,14 +79,14 @@ public:
   void RunGpu();
   void WakeGpuForBlockingRequest();
   void SetRollbackSnapshotExecutionSuspended(bool suspended);
-  // A rollback correction batch owns deterministic FIFO execution on the CPU thread. Entering
-  // drains the video thread once and keeps ordinary FIFO decoding suspended until the corrected
-  // history has caught up. Blocking video-state requests are still serviced by the video thread.
+  // A rollback correction batch keeps deterministic FIFO decoding on the GPU worker. Orca
+  // save/load barriers drain and suspend that worker at each exact snapshot boundary, while the
+  // corrected frame between boundaries may overlap CPU/JIT and FIFO execution normally.
   bool BeginRollbackBatchExecution();
   void EndRollbackBatchExecution();
   bool IsRollbackBatchExecutionActive() const
   {
-    return m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
+    return m_rollback_batch_gpu_execution.load(std::memory_order_acquire);
   }
   void GpuMaySleep();
   void RunGpuLoop();
@@ -109,7 +108,7 @@ private:
 
   Common::Flag m_emu_running_state;
   std::atomic<bool> m_rollback_snapshot_execution_suspended{false};
-  std::atomic<bool> m_rollback_batch_cpu_execution{false};
+  std::atomic<bool> m_rollback_batch_gpu_execution{false};
   std::vector<u8> m_rollback_fifo_tail;
   bool m_rollback_fifo_restore_pending = false;
 

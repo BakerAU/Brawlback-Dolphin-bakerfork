@@ -501,28 +501,21 @@ bool FifoManager::BeginRollbackBatchExecution()
   if (!m_system.IsDualCoreMode() || !m_use_deterministic_gpu_thread)
     return false;
 
-  if (m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
-    return true;
-
-  // Define one stable CPU/GPU ownership boundary for the complete correction. No guest execution
-  // can occur concurrently with this call: it is made from the CPU thread at a frame boundary.
-  SyncGPU(SyncGPUReason::Other);
-  m_rollback_snapshot_execution_suspended.store(true, std::memory_order_release);
-  m_rollback_batch_cpu_execution.store(true, std::memory_order_release);
+  // SnapshotRing::Load immediately establishes the first exact CPU/GPU boundary. Between that
+  // load and each subsequent save, leave deterministic FIFO decoding on the GPU worker so guest
+  // CPU execution and video-state evolution overlap exactly as they do during forward play.
+  m_rollback_batch_gpu_execution.store(true, std::memory_order_release);
   return true;
 }
 
 void FifoManager::EndRollbackBatchExecution()
 {
-  if (!m_rollback_batch_cpu_execution.exchange(false, std::memory_order_acq_rel))
+  if (!m_rollback_batch_gpu_execution.exchange(false, std::memory_order_acq_rel))
     return;
 
-  // Batch decoding updates the authoritative GPU state directly. Re-seed the deterministic
-  // preprocessor before returning ownership to the video thread.
-  CopyPreprocessCPStateFromMain();
-  VertexLoaderManager::MarkAllDirty();
-  m_rollback_snapshot_execution_suspended.store(false, std::memory_order_release);
-  m_gpu_mainloop.Wakeup();
+  // The last corrected snapshot normally left the worker drained. Keep the transition back to
+  // forward play explicit in case a correction batch ended without a final save event.
+  SyncGPU(SyncGPUReason::Other);
 }
 
 int FifoManager::RunGpuOnCpu(int ticks)
@@ -535,14 +528,12 @@ int FifoManager::RunGpuOnCpu(int ticks)
   auto& fifo = command_processor.GetFifo();
   bool reset_simd_state = false;
   bool deterministic_work_produced = false;
-  const bool rollback_cpu_execution =
-      m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
   int available_ticks = int(ticks * m_config_sync_gpu_overclock) + m_sync_ticks.load();
   while (fifo.bFF_GPReadEnable.load(std::memory_order_relaxed) &&
          fifo.CPReadWriteDistance.load(std::memory_order_relaxed) && !AtBreakpoint(m_system) &&
          available_ticks >= 0)
   {
-    if (m_use_deterministic_gpu_thread && !rollback_cpu_execution)
+    if (m_use_deterministic_gpu_thread)
     {
       ReadDataFromFifoOnCPU(fifo.CPReadPointer.load(std::memory_order_relaxed));
       deterministic_work_produced = true;
@@ -559,22 +550,8 @@ int FifoManager::RunGpuOnCpu(int ticks)
       u32 cycles = 0;
       u8* const write_ptr = m_video_buffer_write_ptr.load(std::memory_order_acquire);
       m_video_buffer_read_ptr = OpcodeDecoder::RunFifo(
-          DataReader(m_video_buffer_read_ptr, write_ptr), rollback_cpu_execution ? nullptr : &cycles);
-      if (rollback_cpu_execution)
-      {
-        // The combined batch path decoded the authoritative commands once. No separate
-        // deterministic preprocessing pass is required while CPU and GPU ownership are unified.
-        // Keep the deterministic dual-core scheduler semantics, though: preprocessing drains all
-        // currently available FIFO data without charging decoded GPU cycles to the CPU callback.
-        // Charging them here changes the SyncGPU callback cadence during a corrected frame and
-        // makes the replayed CPU event queue differ from an ordinary forward frame.
-        m_video_buffer_pp_read_ptr = m_video_buffer_read_ptr;
-        m_video_buffer_seen_ptr.store(write_ptr, std::memory_order_release);
-      }
-      else
-      {
-        available_ticks -= cycles;
-      }
+          DataReader(m_video_buffer_read_ptr, write_ptr), &cycles);
+      available_ticks -= cycles;
     }
 
     if (fifo.CPReadPointer.load(std::memory_order_relaxed) ==

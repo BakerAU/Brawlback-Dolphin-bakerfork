@@ -95,12 +95,12 @@ public:
     const auto start = std::chrono::steady_clock::now();
     system.GetDSP().GetDSPEmulator()->PauseAndLock();
     auto& fifo = system.GetFifo();
-    if (!fifo.IsRollbackBatchExecutionActive())
-    {
-      fifo.SyncGPU(Fifo::SyncGPUReason::Other);
-      fifo.SetRollbackSnapshotExecutionSuspended(true);
-      m_owns_fifo_suspension = true;
-    }
+    // Even inside a correction batch, every Orca snapshot is an exact CPU/GPU boundary. The GPU
+    // worker may overlap execution between boundaries, but it must be fully drained and held while
+    // CPU-owned state, GPU-owned state and guest RAM are captured or restored.
+    fifo.SyncGPU(Fifo::SyncGPUReason::Other);
+    fifo.SetRollbackSnapshotExecutionSuspended(true);
+    m_owns_fifo_suspension = true;
     m_wait_ms = MillisecondsSince(start);
     m_active = true;
   }
