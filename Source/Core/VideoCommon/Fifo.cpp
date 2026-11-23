@@ -26,6 +26,9 @@
 #include "Core/System.h"
 
 #include "VideoCommon/AsyncRequests.h"
+#include "VideoCommon/BPFunctions.h"
+#include "VideoCommon/BPMemory.h"
+#include "VideoCommon/BPStructs.h"
 #include "VideoCommon/CPMemory.h"
 #include "VideoCommon/CommandProcessor.h"
 #include "VideoCommon/DataReader.h"
@@ -34,16 +37,20 @@
 #include "VideoCommon/VertexLoaderManager.h"
 #include "VideoCommon/VertexManagerBase.h"
 #include "VideoCommon/VideoBackendBase.h"
+#include "VideoCommon/VideoCommon.h"
 #include "VideoCommon/VideoState.h"
+#include "VideoCommon/XFMemory.h"
 
 namespace Fifo
 {
 static constexpr int GPU_TIME_SLOT_SIZE = 1000;
-static constexpr int ROLLBACK_GPU_TIME_SLOT_SIZE = 4000;
+static constexpr int ROLLBACK_GPU_TIME_SLOT_SIZE = 16000;
 
-static int GetGpuTimeSlotSize()
+static int GetGpuTimeSlotSize(bool deterministic_gpu_thread)
 {
-  return Rollback::UseCoarseFifoTiming() ? ROLLBACK_GPU_TIME_SLOT_SIZE : GPU_TIME_SLOT_SIZE;
+  return (deterministic_gpu_thread || Rollback::UseCoarseFifoTiming()) ?
+             ROLLBACK_GPU_TIME_SLOT_SIZE :
+             GPU_TIME_SLOT_SIZE;
 }
 
 FifoManager::FifoManager(Core::System& system) : m_system{system}
@@ -64,6 +71,10 @@ void FifoManager::DoState(PointerWrap& p)
 {
   if (p.IsReadMode())
   {
+    m_rollback_abort_decode.store(false, std::memory_order_release);
+    m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
+    m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+    m_rollback_aborted_live_frame = false;
     CancelRollbackVideoCaptures();
     VideoCommon_ClearFifoDecodeSkipRender();
   }
@@ -113,13 +124,14 @@ void FifoManager::DoStateRollbackCPU(PointerWrap& p)
   p.Do(m_syncing_suspended);
 }
 
-void FifoManager::ApplyRollbackFifoState()
+void FifoManager::ApplyRollbackFifoState(bool on_gpu_thread)
 {
   if (!m_rollback_fifo_restore_pending)
     return;
   m_rollback_fifo_restore_pending = false;
   CancelRollbackVideoCaptures();
-  VideoCommon_SetFifoDecodeSkipRender(VideoCommon_IsSkippingPresent());
+  if (on_gpu_thread)
+    VideoCommon_SetFifoDecodeSkipRender(VideoCommon_IsSkippingPresent());
   const std::size_t tail = m_rollback_fifo_tail.size();
   std::memcpy(m_video_buffer, m_rollback_fifo_tail.data(), tail);
   m_fifo_aux_write_ptr = m_fifo_aux_data;
@@ -132,6 +144,9 @@ void FifoManager::ApplyRollbackFifoState()
 
 void FifoManager::PauseAndLock()
 {
+  if (m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+    EndRollbackBatchExecution();
+
   // Deterministic dual core: SyncGPU's plain Wait does not pump UI messages. Yield to UI first to
   // avoid deadlocking on focus changes while the video thread is presenting.
   if (m_system.IsDualCoreMode() && m_use_deterministic_gpu_thread)
@@ -160,6 +175,10 @@ void FifoManager::Init()
 
   // Padded so that SIMD overreads in the vertex loader are safe
   m_video_buffer = static_cast<u8*>(Common::AllocateMemoryPages(FIFO_SIZE + 4));
+  m_rollback_abort_decode.store(false, std::memory_order_release);
+  m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
+  m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+  m_rollback_aborted_live_frame = false;
   ResetVideoBuffer();
   if (m_system.IsDualCoreMode())
     m_gpu_mainloop.Prepare();
@@ -171,6 +190,10 @@ void FifoManager::Shutdown()
   if (m_gpu_mainloop.IsRunning())
     PanicAlertFmt("FIFO shutting down while active");
 
+  m_rollback_abort_decode.store(false, std::memory_order_release);
+  m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
+  m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+  m_rollback_aborted_live_frame = false;
   CancelRollbackVideoCaptures();
 
   Common::FreeMemoryPages(m_video_buffer, FIFO_SIZE + 4);
@@ -218,15 +241,18 @@ void FifoManager::SyncGPU(SyncGPUReason reason, bool may_move_read_ptr)
 {
   if (m_use_deterministic_gpu_thread)
   {
-    if (m_rollback_video_captures_pending.load(std::memory_order_acquire) ||
-        m_video_buffer_write_ptr.load(std::memory_order_acquire) >
-            m_video_buffer_seen_ptr.load(std::memory_order_acquire))
+    if (!m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
     {
-      m_gpu_mainloop.Wakeup();
+      if (m_rollback_video_captures_pending.load(std::memory_order_acquire) ||
+          m_video_buffer_write_ptr.load(std::memory_order_acquire) >
+              m_video_buffer_seen_ptr.load(std::memory_order_acquire))
+      {
+        m_gpu_mainloop.Wakeup();
+      }
+      m_gpu_mainloop.Wait();
+      if (!m_gpu_mainloop.IsRunning())
+        return;
     }
-    m_gpu_mainloop.Wait();
-    if (!m_gpu_mainloop.IsRunning())
-      return;
 
     // Opportunistically reset FIFOs so we don't wrap around.
     if (may_move_read_ptr && m_fifo_aux_write_ptr != m_fifo_aux_read_ptr)
@@ -300,34 +326,35 @@ void* FifoManager::PopFifoAuxBuffer(size_t size)
   return ret;
 }
 
-// Description: RunGpuLoop() sends data through this function.
-void FifoManager::ReadDataFromFifo(u32 read_ptr)
+// Description: RunGpuLoop() and rollback batch CPU execution send data through this function.
+void FifoManager::ReadDataFromFifo(u32 read_ptr, u32 bytes)
 {
-  if (GPFifo::GATHER_PIPE_SIZE >
-      static_cast<size_t>(m_video_buffer + FIFO_SIZE - m_video_buffer_write_ptr))
+  u8* write_ptr = m_video_buffer_write_ptr.load(std::memory_order_relaxed);
+  if (bytes > static_cast<size_t>(m_video_buffer + FIFO_SIZE - write_ptr))
   {
-    const size_t existing_len = m_video_buffer_write_ptr - m_video_buffer_read_ptr;
-    if (GPFifo::GATHER_PIPE_SIZE > static_cast<size_t>(FIFO_SIZE - existing_len))
+    const size_t existing_len = write_ptr - m_video_buffer_read_ptr;
+    if (bytes > static_cast<size_t>(FIFO_SIZE - existing_len))
     {
-      PanicAlertFmt("FIFO out of bounds (existing {} + new {} > {})", existing_len,
-                    GPFifo::GATHER_PIPE_SIZE, FIFO_SIZE);
+      PanicAlertFmt("FIFO out of bounds (existing {} + new {} > {})", existing_len, bytes,
+                    FIFO_SIZE);
       return;
     }
     memmove(m_video_buffer, m_video_buffer_read_ptr, existing_len);
-    m_video_buffer_write_ptr = m_video_buffer + existing_len;
+    write_ptr = m_video_buffer + existing_len;
+    m_video_buffer_write_ptr.store(write_ptr, std::memory_order_relaxed);
     m_video_buffer_read_ptr = m_video_buffer;
   }
   // Copy new video instructions to m_video_buffer for future use in rendering the new picture
   auto& memory = m_system.GetMemory();
-  memory.CopyFromEmu(m_video_buffer_write_ptr, read_ptr, GPFifo::GATHER_PIPE_SIZE);
-  m_video_buffer_write_ptr += GPFifo::GATHER_PIPE_SIZE;
+  memory.CopyFromEmu(write_ptr, read_ptr, bytes);
+  m_video_buffer_write_ptr.store(write_ptr + bytes, std::memory_order_release);
 }
 
 // The deterministic_gpu_thread version.
-void FifoManager::ReadDataFromFifoOnCPU(u32 read_ptr)
+void FifoManager::ReadDataFromFifoOnCPU(u32 read_ptr, u32 bytes)
 {
   u8* write_ptr = m_video_buffer_write_ptr;
-  if (GPFifo::GATHER_PIPE_SIZE > static_cast<size_t>(m_video_buffer + FIFO_SIZE - write_ptr))
+  if (bytes > static_cast<size_t>(m_video_buffer + FIFO_SIZE - write_ptr))
   {
     // We can't wrap around while the GPU is working on the data.
     // This should be very rare due to the reset in SyncGPU.
@@ -347,19 +374,19 @@ void FifoManager::ReadDataFromFifoOnCPU(u32 read_ptr)
     }
     write_ptr = m_video_buffer_write_ptr;
     const size_t existing_len = write_ptr - m_video_buffer_read_ptr;
-    if (GPFifo::GATHER_PIPE_SIZE > static_cast<size_t>(FIFO_SIZE - existing_len))
+    if (bytes > static_cast<size_t>(FIFO_SIZE - existing_len))
     {
-      PanicAlertFmt("FIFO out of bounds (existing {} + new {} > {})", existing_len,
-                    GPFifo::GATHER_PIPE_SIZE, FIFO_SIZE);
+      PanicAlertFmt("FIFO out of bounds (existing {} + new {} > {})", existing_len, bytes,
+                    FIFO_SIZE);
       return;
     }
   }
   auto& memory = m_system.GetMemory();
-  memory.CopyFromEmu(m_video_buffer_write_ptr, read_ptr, GPFifo::GATHER_PIPE_SIZE);
+  memory.CopyFromEmu(write_ptr, read_ptr, bytes);
   m_video_buffer_pp_read_ptr = OpcodeDecoder::RunFifo<true>(
-      DataReader(m_video_buffer_pp_read_ptr, write_ptr + GPFifo::GATHER_PIPE_SIZE), nullptr);
+      DataReader(m_video_buffer_pp_read_ptr, write_ptr + bytes), nullptr);
   // This would have to be locked if the GPU thread didn't spin.
-  m_video_buffer_write_ptr = write_ptr + GPFifo::GATHER_PIPE_SIZE;
+  m_video_buffer_write_ptr = write_ptr + bytes;
 }
 
 void FifoManager::ResetVideoBuffer()
@@ -387,6 +414,14 @@ void FifoManager::RunGpuLoop()
 
         if (m_use_deterministic_gpu_thread)
         {
+          // During a rollback replay batch (or while aborting a discarded live frame to enter one,
+          // or waiting for BPReload/EFB clear to run on exit), skip FIFO decoding;
+          // AsyncRequests::PullEvents() above still runs blocking/non-blocking video events.
+          if (m_rollback_abort_decode.load(std::memory_order_acquire) ||
+              m_rollback_batch_cpu_execution.load(std::memory_order_acquire) ||
+              m_rollback_gpu_reload_pending.load(std::memory_order_acquire))
+            return;
+
           // All the fifo/CP stuff is on the CPU.  We just need to run the opcode decoder.
           u8* seen_ptr = m_video_buffer_seen_ptr;
           u8* write_ptr = m_video_buffer_write_ptr;
@@ -394,12 +429,17 @@ void FifoManager::RunGpuLoop()
           // positions. Any entry queued after loading write_ptr above is either at/before it (and
           // wait-free since write_ptr hasn't moved past pp_read_ptr) or handled on the next wakeup.
           if (m_rollback_video_captures_pending.load(std::memory_order_acquire))
+          {
             ProcessRollbackVideoCaptures(write_ptr);
+            if (m_rollback_abort_decode.load(std::memory_order_acquire) ||
+                m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+              return;
+          }
           // See comment in SyncGPU
           if (write_ptr > seen_ptr)
           {
-            m_video_buffer_read_ptr =
-                OpcodeDecoder::RunFifo(DataReader(m_video_buffer_read_ptr, write_ptr), nullptr);
+            if (DecodeFifoChunked(write_ptr))
+              return;
             m_video_buffer_seen_ptr = write_ptr;
           }
         }
@@ -420,7 +460,7 @@ void FifoManager::RunGpuLoop()
 
             u32 cyclesExecuted = 0;
             u32 readPtr = fifo.CPReadPointer.load(std::memory_order_relaxed);
-            ReadDataFromFifo(readPtr);
+            ReadDataFromFifo(readPtr, GPFifo::GATHER_PIPE_SIZE);
 
             if (readPtr == fifo.CPEnd.load(std::memory_order_relaxed))
               readPtr = fifo.CPBase.load(std::memory_order_relaxed);
@@ -528,7 +568,7 @@ void FifoManager::RunGpu()
     if (m_syncing_suspended)
     {
       m_syncing_suspended = false;
-      const int time_slot = GetGpuTimeSlotSize();
+      const int time_slot = GetGpuTimeSlotSize(m_use_deterministic_gpu_thread);
       m_system.GetCoreTiming().ScheduleEvent(time_slot, m_event_sync_gpu, time_slot);
     }
   }
@@ -582,11 +622,132 @@ void FifoManager::CancelRollbackVideoCaptures()
   }
 }
 
+bool FifoManager::DecodeFifoChunked(u8* end_ptr)
+{
+  constexpr std::size_t BASE_DECODE_CHUNK = 8192;
+  std::size_t chunk_size = BASE_DECODE_CHUNK;
+  while (m_video_buffer_read_ptr < end_ptr)
+  {
+    if (m_rollback_abort_decode.load(std::memory_order_acquire) ||
+        m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+      return true;
+    u8* const start = m_video_buffer_read_ptr;
+    const std::size_t remaining = static_cast<std::size_t>(end_ptr - start);
+    u8* const chunk_end = start + std::min(remaining, chunk_size);
+    u8* const next = OpcodeDecoder::RunFifo(DataReader(start, chunk_end), nullptr);
+    m_video_buffer_read_ptr = next;
+    if (next > start)
+    {
+      chunk_size = BASE_DECODE_CHUNK;
+      continue;
+    }
+    if (chunk_end == end_ptr)
+      break;
+    chunk_size = std::min(remaining, chunk_size * 2);
+  }
+  return m_rollback_abort_decode.load(std::memory_order_acquire) ||
+         m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
+}
+
+bool FifoManager::BeginRollbackBatchExecution(bool allow_abort)
+{
+  if (!m_system.IsDualCoreMode() || !m_use_deterministic_gpu_thread)
+    return false;
+
+  if (m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+    return true;
+
+  if (allow_abort)
+  {
+    // Stop GPU decoding first via m_rollback_abort_decode while keeping
+    // UseDeterministicGPUThreadForDecoding() true until the GPU thread has completely exited
+    // OpcodeDecoder::RunFifo() and flushed any buffered vertices.
+    m_rollback_abort_decode.store(true, std::memory_order_release);
+    CancelRollbackVideoCaptures();
+    if (m_gpu_mainloop.IsRunning())
+    {
+      AsyncRequests::GetInstance()->PushBlockingEvent([this] {
+        g_vertex_manager->Flush();
+        if (m_video_buffer_read_ptr < m_video_buffer_pp_read_ptr)
+          m_rollback_aborted_live_frame = true;
+        m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+      });
+    }
+    m_rollback_batch_cpu_execution.store(true, std::memory_order_release);
+    m_rollback_abort_decode.store(false, std::memory_order_release);
+    return true;
+  }
+
+  // Target video capture is not ready yet (or running ahead): drain the GPU cleanly first.
+  SyncGPU(SyncGPUReason::Other, true);
+  if (m_gpu_mainloop.IsRunning())
+  {
+    AsyncRequests::GetInstance()->PushBlockingEvent([this] {
+      g_vertex_manager->Flush();
+      m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+    });
+  }
+  m_rollback_batch_cpu_execution.store(true, std::memory_order_release);
+  return true;
+}
+
+void FifoManager::EndRollbackBatchExecution()
+{
+  if (!m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+    return;
+
+  // Compact any unconsumed partial command while GPU FIFO decoding is still halted so live
+  // deterministic preprocessing and GPU decoding never race on FIFO pointers or state.
+  u8* const write_ptr = m_video_buffer_write_ptr.load(std::memory_order_acquire);
+  const std::size_t tail = static_cast<std::size_t>(write_ptr - m_video_buffer_read_ptr);
+  if (tail > 0 && m_video_buffer_read_ptr != m_video_buffer)
+    std::memmove(m_video_buffer, m_video_buffer_read_ptr, tail);
+  m_fifo_aux_write_ptr = m_fifo_aux_data;
+  m_fifo_aux_read_ptr = m_fifo_aux_data;
+  m_video_buffer_read_ptr = m_video_buffer;
+  m_video_buffer_pp_read_ptr = m_video_buffer;
+  m_video_buffer_write_ptr.store(m_video_buffer + tail, std::memory_order_release);
+  m_video_buffer_seen_ptr.store(m_video_buffer + tail, std::memory_order_release);
+
+  // Batch decoding updated authoritative GPU state directly. Re-seed the deterministic
+  // preprocessor and gate GPU FIFO decoding behind m_rollback_gpu_reload_pending until the GPU
+  // thread clears any aborted EFB and executes BPReload() before decoding live frame commands.
+  CopyPreprocessCPStateFromMain();
+  VertexLoaderManager::MarkAllDirty();
+  const bool clear_aborted_efb = m_rollback_aborted_live_frame;
+  m_rollback_aborted_live_frame = false;
+  m_rollback_gpu_reload_pending.store(true, std::memory_order_release);
+  AsyncRequests::GetInstance()->PushEvent([this, clear_aborted_efb] {
+    VideoCommon_SetFifoDecodeSkipRender(false);
+    if (clear_aborted_efb && g_framebuffer_manager)
+    {
+      BPFunctions::OnPixelFormatChange(g_framebuffer_manager.get(), bpmem.zcontrol.pixel_format,
+                                       bpmem.zcontrol.zformat);
+      const MathUtil::Rectangle<int> full_efb{0, 0, EFB_WIDTH, EFB_HEIGHT};
+      BPFunctions::ClearScreen(g_framebuffer_manager.get(), full_efb, true, true, true,
+                               bpmem.zcontrol.pixel_format, bpmem.clearcolorAR, bpmem.clearcolorGB,
+                               bpmem.clearZValue);
+    }
+    BPReload();
+    m_rollback_gpu_reload_pending.store(false, std::memory_order_release);
+  });
+  m_rollback_batch_cpu_execution.store(false, std::memory_order_release);
+  m_gpu_mainloop.Wakeup();
+}
+
 void FifoManager::ProcessRollbackVideoCaptures(const u8* write_ptr)
 {
   while (true)
   {
+    if (m_rollback_abort_decode.load(std::memory_order_acquire) ||
+        m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+      return;
+
     std::unique_lock run_lk(m_rollback_video_capture_run_mutex);
+    if (m_rollback_abort_decode.load(std::memory_order_acquire) ||
+        m_rollback_batch_cpu_execution.load(std::memory_order_acquire))
+      return;
+
     RollbackVideoCapture capture;
     {
       std::lock_guard lk(m_rollback_video_capture_mutex);
@@ -605,8 +766,12 @@ void FifoManager::ProcessRollbackVideoCaptures(const u8* write_ptr)
 
     if (m_video_buffer_read_ptr < capture.position)
     {
-      m_video_buffer_read_ptr =
-          OpcodeDecoder::RunFifo(DataReader(m_video_buffer_read_ptr, capture.position), nullptr);
+      if (DecodeFifoChunked(capture.position))
+      {
+        if (capture.capture)
+          capture.capture(false);
+        return;
+      }
     }
     if (m_video_buffer_read_ptr != capture.position)
     {
@@ -634,6 +799,9 @@ int FifoManager::RunGpuOnCpu(int ticks)
   auto& command_processor = m_system.GetCommandProcessor();
   auto& fifo = command_processor.GetFifo();
   bool reset_simd_state = false;
+  bool deterministic_work_produced = false;
+  const bool rollback_cpu_execution =
+      m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
   int available_ticks = int(ticks * m_config_sync_gpu_overclock) + m_sync_ticks.load();
   while (fifo.bFF_GPReadEnable.load(std::memory_order_relaxed) &&
          fifo.CPReadWriteDistance.load(std::memory_order_relaxed) && !AtBreakpoint(m_system) &&
@@ -641,8 +809,79 @@ int FifoManager::RunGpuOnCpu(int ticks)
   {
     if (m_use_deterministic_gpu_thread)
     {
-      ReadDataFromFifoOnCPU(fifo.CPReadPointer.load(std::memory_order_relaxed));
-      m_gpu_mainloop.Wakeup();
+      const u32 max_batch_bytes = rollback_cpu_execution ? 65536u : 4096u;
+      const u32 read_ptr = fifo.CPReadPointer.load(std::memory_order_relaxed);
+      const u32 distance = fifo.CPReadWriteDistance.load(std::memory_order_relaxed);
+      const u32 cp_end = fifo.CPEnd.load(std::memory_order_relaxed);
+      const u32 cp_base = fifo.CPBase.load(std::memory_order_relaxed);
+      const bool bp_enabled = fifo.bFF_BPEnable.load(std::memory_order_relaxed);
+      const u32 bp_addr = fifo.CPBreakpoint.load(std::memory_order_relaxed);
+
+      u32 batch_bytes = std::min(distance, max_batch_bytes);
+      if (read_ptr <= cp_end)
+        batch_bytes = std::min(batch_bytes, cp_end - read_ptr + GPFifo::GATHER_PIPE_SIZE);
+      else
+        batch_bytes = GPFifo::GATHER_PIPE_SIZE;
+      if (bp_enabled && bp_addr > read_ptr)
+        batch_bytes = std::min(batch_bytes, bp_addr - read_ptr);
+      batch_bytes =
+          std::max<u32>(GPFifo::GATHER_PIPE_SIZE, batch_bytes & ~(GPFifo::GATHER_PIPE_SIZE - 1));
+
+      if (rollback_cpu_execution)
+      {
+        if (!reset_simd_state)
+        {
+          Common::FPU::SaveSIMDState();
+          Common::FPU::LoadDefaultSIMDState();
+          reset_simd_state = true;
+        }
+        const bool skip_render = VideoCommon_IsSkippingRender();
+        u8* const buffered_write = m_video_buffer_write_ptr.load(std::memory_order_acquire);
+        const u8* const direct_ptr =
+            (m_video_buffer_read_ptr == buffered_write) ?
+                m_system.GetMemory().GetPointerForRangeReadOnly(read_ptr, batch_bytes) :
+                nullptr;
+        if (direct_ptr != nullptr)
+        {
+          const u8* const direct_end = direct_ptr + batch_bytes;
+          u8* const start_mut = const_cast<u8*>(direct_ptr);
+          u8* const end_mut = const_cast<u8*>(direct_end);
+          const u8* const consumed =
+              skip_render ? OpcodeDecoder::RunFifoSkipRender(DataReader(start_mut, end_mut)) :
+                            OpcodeDecoder::RunFifo(DataReader(start_mut, end_mut), nullptr);
+          const std::size_t leftover = static_cast<std::size_t>(direct_end - consumed);
+          if (leftover > 0)
+            std::memcpy(m_video_buffer, consumed, leftover);
+          m_video_buffer_read_ptr = m_video_buffer;
+          m_video_buffer_pp_read_ptr = m_video_buffer;
+          m_video_buffer_write_ptr.store(m_video_buffer + leftover, std::memory_order_release);
+          m_video_buffer_seen_ptr.store(m_video_buffer + leftover, std::memory_order_release);
+        }
+        else
+        {
+          ReadDataFromFifo(read_ptr, batch_bytes);
+          u8* const write_ptr = m_video_buffer_write_ptr.load(std::memory_order_acquire);
+          m_video_buffer_read_ptr =
+              skip_render ?
+                  OpcodeDecoder::RunFifoSkipRender(DataReader(m_video_buffer_read_ptr, write_ptr)) :
+                  OpcodeDecoder::RunFifo(DataReader(m_video_buffer_read_ptr, write_ptr), nullptr);
+          m_video_buffer_pp_read_ptr = m_video_buffer_read_ptr;
+          m_video_buffer_seen_ptr.store(write_ptr, std::memory_order_release);
+        }
+      }
+      else
+      {
+        ReadDataFromFifoOnCPU(read_ptr, batch_bytes);
+        deterministic_work_produced = true;
+      }
+
+      if (read_ptr + batch_bytes == cp_end + GPFifo::GATHER_PIPE_SIZE)
+        fifo.CPReadPointer.store(cp_base, std::memory_order_relaxed);
+      else
+        fifo.CPReadPointer.store(read_ptr + batch_bytes, std::memory_order_relaxed);
+
+      fifo.CPReadWriteDistance.fetch_sub(batch_bytes, std::memory_order_relaxed);
+      continue;
     }
     else
     {
@@ -652,7 +891,8 @@ int FifoManager::RunGpuOnCpu(int ticks)
         Common::FPU::LoadDefaultSIMDState();
         reset_simd_state = true;
       }
-      ReadDataFromFifo(fifo.CPReadPointer.load(std::memory_order_relaxed));
+      ReadDataFromFifo(fifo.CPReadPointer.load(std::memory_order_relaxed),
+                       GPFifo::GATHER_PIPE_SIZE);
       u32 cycles = 0;
       u8* const write_ptr = m_video_buffer_write_ptr.load(std::memory_order_acquire);
       m_video_buffer_read_ptr =
@@ -674,6 +914,9 @@ int FifoManager::RunGpuOnCpu(int ticks)
     fifo.CPReadWriteDistance.fetch_sub(GPFifo::GATHER_PIPE_SIZE, std::memory_order_relaxed);
   }
 
+  if (deterministic_work_produced)
+    m_gpu_mainloop.Wakeup();
+
   command_processor.SetCPStatusFromGPU();
 
   if (reset_simd_state)
@@ -685,7 +928,8 @@ int FifoManager::RunGpuOnCpu(int ticks)
   m_sync_ticks.store(std::min(available_ticks, 0));
 
   // If the GPU is idle, drop the handler.
-  const int next = available_ticks >= 0 ? -1 : -available_ticks + GetGpuTimeSlotSize();
+  const int next =
+      available_ticks >= 0 ? -1 : -available_ticks + GetGpuTimeSlotSize(m_use_deterministic_gpu_thread);
 
   if (profile_resim)
   {
@@ -752,13 +996,13 @@ int FifoManager::WaitForGpuThread(int ticks)
 
   // If the GPU is still sleeping, wait for a longer time
   if (now < m_config_sync_gpu_min_distance)
-    return GetGpuTimeSlotSize() + m_config_sync_gpu_min_distance - now;
+    return GetGpuTimeSlotSize(m_use_deterministic_gpu_thread) + m_config_sync_gpu_min_distance - now;
 
   // Wait for GPU
   if (now >= m_config_sync_gpu_max_distance)
     m_sync_wakeup_event.Wait();
 
-  return GetGpuTimeSlotSize();
+  return GetGpuTimeSlotSize(m_use_deterministic_gpu_thread);
 }
 
 void FifoManager::SyncGPUCallback(Core::System& system, u64 ticks, s64 cyclesLate)
@@ -783,12 +1027,18 @@ void FifoManager::SyncGPUCallback(Core::System& system, u64 ticks, s64 cyclesLat
 
 void FifoManager::SyncGPUForRegisterAccess()
 {
-  SyncGPU(SyncGPUReason::Other);
-
   if (!m_system.IsDualCoreMode() || m_use_deterministic_gpu_thread)
-    RunGpuOnCpu(GetGpuTimeSlotSize());
-  else if (m_config_sync_gpu)
-    WaitForGpuThread(GetGpuTimeSlotSize());
+  {
+    // In deterministic GPU thread mode, CommandProcessor and PixelEngine registers are owned by
+    // the CPU thread via RunGpuOnCpu(). Draining the async render worker via SyncGPU() here would
+    // serialize CPU onto GPU on every CP status/pointer read for no CPU-visible effect.
+    RunGpuOnCpu(GetGpuTimeSlotSize(m_use_deterministic_gpu_thread));
+    return;
+  }
+
+  SyncGPU(SyncGPUReason::Other);
+  if (m_config_sync_gpu)
+    WaitForGpuThread(GetGpuTimeSlotSize(m_use_deterministic_gpu_thread));
 }
 
 // Initialize GPU - CPU thread syncing, this gives us a deterministic way to start the GPU thread.

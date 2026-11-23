@@ -27,6 +27,7 @@
 #include "Core/State.h"
 #include "InputCommon/GCPadStatus.h"
 #include "VideoCommon/FramebufferManager.h"
+#include "VideoCommon/TextureDecoder.h"
 
 namespace Core
 {
@@ -251,6 +252,7 @@ public:
     std::atomic<VideoCaptureState> state{VideoCaptureState::None};
     Common::UniqueBuffer<u8> buffer;
     std::size_t size = 0;
+    RollbackTmemSnapshot tmem;
   };
 
 private:

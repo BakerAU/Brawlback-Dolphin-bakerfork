@@ -58,12 +58,16 @@ public:
   void Prepare();  // Must be called from the CPU thread.
   void DoState(PointerWrap& f);
   void DoStateRollbackCPU(PointerWrap& f);
-  void ApplyRollbackFifoState();
+  void ApplyRollbackFifoState(bool on_gpu_thread = true);
   void PauseAndLock();
   void RestoreState(bool was_running);
   void UpdateWantDeterminism(bool want);
   bool UseDeterministicGPUThread() const { return m_use_deterministic_gpu_thread; }
-  bool UseDeterministicGPUThreadForDecoding() const { return m_use_deterministic_gpu_thread; }
+  bool UseDeterministicGPUThreadForDecoding() const
+  {
+    return m_use_deterministic_gpu_thread &&
+           !m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
+  }
   bool UseSyncGPU() const { return m_config_sync_gpu; }
 
   // In deterministic GPU thread mode this waits for the GPU to be done with pending work.
@@ -92,6 +96,16 @@ public:
   void WaitForGpuThreadIdle();
   // Drops captures that have not run yet, calling each with false.
   void CancelRollbackVideoCaptures();
+  // A rollback correction batch runs skipped replay frames in a single pass on the CPU thread
+  // (no aux-buffer display-list copies, no double FIFO decode, no GPU thread contention).
+  // When `allow_abort` is true (target slot's video snapshot is already Ready), interrupts any
+  // discarded in-flight live frame at chunk boundaries and marks EFB for a clean clear on exit.
+  bool BeginRollbackBatchExecution(bool allow_abort = false);
+  void EndRollbackBatchExecution();
+  bool IsRollbackBatchExecutionActive() const
+  {
+    return m_rollback_batch_cpu_execution.load(std::memory_order_acquire);
+  }
   void GpuMaySleep();
   void RunGpuLoop();
   void ExitGpuLoop();
@@ -106,10 +120,11 @@ private:
     Common::MoveOnlyFunction<void(bool)> capture;
   };
 
+  bool DecodeFifoChunked(u8* end_ptr);
   void ProcessRollbackVideoCaptures(const u8* write_ptr);
   void RefreshConfig();
-  void ReadDataFromFifo(u32 read_ptr);
-  void ReadDataFromFifoOnCPU(u32 read_ptr);
+  void ReadDataFromFifo(u32 read_ptr, u32 bytes);
+  void ReadDataFromFifoOnCPU(u32 read_ptr, u32 bytes);
   int RunGpuOnCpu(int ticks);
   int WaitForGpuThread(int ticks);
   static void SyncGPUCallback(Core::System& system, u64 ticks, s64 cyclesLate);
@@ -127,6 +142,10 @@ private:
   std::mutex m_rollback_video_capture_run_mutex;
   std::deque<RollbackVideoCapture> m_rollback_video_captures;
   std::atomic<bool> m_rollback_video_captures_pending{false};
+  std::atomic<bool> m_rollback_abort_decode{false};
+  std::atomic<bool> m_rollback_batch_cpu_execution{false};
+  std::atomic<bool> m_rollback_gpu_reload_pending{false};
+  bool m_rollback_aborted_live_frame = false;
   std::vector<u8> m_rollback_fifo_tail;
   bool m_rollback_fifo_restore_pending = false;
 

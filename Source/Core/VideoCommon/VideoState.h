@@ -14,7 +14,8 @@ void VideoCommon_DoState(PointerWrap& p,
                          std::array<std::size_t, 18>* rollback_section_ends = nullptr,
                          u8* rollback_layout_base = nullptr);
 void VideoCommon_DoStateRollbackCPU(PointerWrap& p);
-void VideoCommon_DoStateRollbackGPU(PointerWrap& p);
+void VideoCommon_DoStateRollbackGPU(PointerWrap& p, bool external_tmem = false,
+                                    bool skip_backend_reload = false);
 void VideoCommon_SetSplitRollbackVideoState(bool split);
 bool VideoCommon_UsesSplitRollbackVideoState();
 

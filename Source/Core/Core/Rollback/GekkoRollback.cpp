@@ -44,6 +44,7 @@
 #include "Common/FileUtil.h"
 #include "Common/IOFile.h"
 #include "Common/Logging/Log.h"
+#include "Common/Thread.h"
 #include "Common/Timer.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
@@ -3839,11 +3840,12 @@ static void MaybeLogPerformance(Core::System& system)
     NOTICE_LOG_FMT(
         CORE,
         "GekkoNet replay scheduling: thread CPU {:.3f}/{:.3f} ms avg/max; off-CPU "
-        "{:.3f}/{:.3f} ms avg/max ({} replay frames)",
+        "{:.3f}/{:.3f} ms avg/max ({} replay frames, cpu {})",
         average(g_manager.perf_replay_thread_cpu_ms, g_manager.perf_replay_thread_cpu_count),
         g_manager.perf_replay_thread_cpu_max_ms,
         average(g_manager.perf_replay_descheduled_ms, g_manager.perf_replay_thread_cpu_count),
-        g_manager.perf_replay_descheduled_max_ms, g_manager.perf_replay_thread_cpu_count);
+        g_manager.perf_replay_descheduled_max_ms, g_manager.perf_replay_thread_cpu_count,
+        Common::GetCurrentProcessorIndex());
   }
 
   NOTICE_LOG_FMT(CORE,

@@ -60,10 +60,10 @@ void VideoCommon_DoStateRollbackCPU(PointerWrap& p)
   p.DoMarker("PixelEngine rollback CPU");
 }
 
-void VideoCommon_DoStateRollbackGPU(PointerWrap& p)
+void VideoCommon_DoStateRollbackGPU(PointerWrap& p, bool external_tmem, bool skip_backend_reload)
 {
   auto& system = Core::System::GetInstance();
-  if (p.IsReadMode())
+  if (p.IsReadMode() && !skip_backend_reload)
     g_vertex_manager->Flush();
 
   p.Do(bpmem);
@@ -72,7 +72,12 @@ void VideoCommon_DoStateRollbackGPU(PointerWrap& p)
   p.DoMarker("CP Memory rollback GPU");
   p.Do(xfmem);
   p.DoMarker("XF Memory rollback GPU");
-  p.DoArray(s_tex_mem);
+  if (!external_tmem)
+  {
+    p.DoArray(s_tex_mem);
+    if (p.IsReadMode())
+      TexDecoder_MarkAllTmemDirty();
+  }
   p.DoMarker("texMem rollback GPU");
   TMEM::DoState(p);
   p.DoMarker("TMEM rollback GPU");
@@ -95,12 +100,15 @@ void VideoCommon_DoStateRollbackGPU(PointerWrap& p)
     // therefore resume from the same decoded CP state, matching Dolphin's synchronized savestate
     // invariant.
     CopyPreprocessCPStateFromMain();
-    BPReload();
+    if (!skip_backend_reload)
+      BPReload();
     VertexLoaderManager::MarkAllDirty();
   }
 
-  if (!p.IsMeasureMode())
+#ifdef __APPLE__
+  if (!p.IsMeasureMode() && !skip_backend_reload)
     g_gfx->Flush();
+#endif
 }
 
 void VideoCommon_SetRollbackSnapshot(bool snapshot)
@@ -200,6 +208,8 @@ void VideoCommon_DoState(PointerWrap& p, std::array<std::size_t, 18>* rollback_s
 
   // Texture decoder
   p.DoArray(s_tex_mem);
+  if (p.IsReadMode())
+    TexDecoder_MarkAllTmemDirty();
   p.DoMarker("texMem");
   note_section_end(3);
 
