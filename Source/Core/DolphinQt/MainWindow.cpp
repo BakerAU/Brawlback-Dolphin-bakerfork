@@ -85,6 +85,7 @@
 #include "Core/NetPlayServer.h"
 #include "Core/Rollback/GekkoRollback.h"
 #include "Core/Rollback/ReplayControls.h"
+#include "Core/Rollback/SessionSettings.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/WiiUtils.h"
@@ -2391,6 +2392,7 @@ void MainWindow::StartManagedNetPlay()
       Config::SetCurrent(Config::GetInfoForWiimoteSource(port),
                          is_wiimote ? WiimoteSource::Emulated : WiimoteSource::None);
     }
+    Rollback::ApplySessionEmulationSettingsToCurrentRun();
     if (!Rollback::StartNetplayReplaySession(disable_project_plus_music))
     {
       Rollback::StopNetplayReplay();
