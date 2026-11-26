@@ -125,6 +125,31 @@ std::unique_ptr<optparse::OptionParser> CreateParser(ParserOptions options)
       .metavar("<file>")
       .type("string")
       .help("Where --brawlback-disc-hash writes its JSON result");
+  parser->add_option("--brawlback-import-save")
+      .action("store")
+      .metavar("<path>")
+      .type("string")
+      .help("Replace one game's save in this user folder with a game config's save, and exit");
+  parser->add_option("--brawlback-import-save-type")
+      .action("store")
+      .metavar("<gamecube_memory_card|wii_nand|wii_data_bin>")
+      .type("string")
+      .help("The kind of save --brawlback-import-save reads");
+  parser->add_option("--brawlback-import-game-id")
+      .action("store")
+      .metavar("<game ID>")
+      .type("string")
+      .help("The game whose save --brawlback-import-save replaces");
+  parser->add_option("--brawlback-import-backup")
+      .action("store")
+      .metavar("<directory>")
+      .type("string")
+      .help("Where --brawlback-import-save moves the game's previous save");
+  parser->add_option("--brawlback-import-save-output")
+      .action("store")
+      .metavar("<file>")
+      .type("string")
+      .help("Where --brawlback-import-save writes its JSON result");
   parser->add_option("-e", "--exec")
       .action("append")
       .metavar("<file>")

@@ -43,6 +43,7 @@
 #include "Core/Config/UISettings.h"
 #include "Core/Core.h"
 #include "Core/DolphinAnalytics.h"
+#include "Core/HW/BrawlbackSaveImport.h"
 #include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 #include "Core/System.h"
 
@@ -177,6 +178,39 @@ static bool ExportBrawlbackDiscHash(const std::string& disc_path, const std::str
   }
   const bool hashed = result.contains("md5");
   return File::WriteStringToFile(output_path, picojson::value(result).serialize()) && hashed;
+}
+
+static bool ImportBrawlbackSave(const optparse::Values& options)
+{
+  const auto option = [&options](const char* name) -> std::string {
+    return options.is_set(name) ? static_cast<const char*>(options.get(name)) : "";
+  };
+  picojson::object result;
+  const std::optional<BrawlbackSaveImport::SaveType> type =
+      BrawlbackSaveImport::ParseSaveType(option("brawlback_import_save_type"));
+  if (!type)
+  {
+    result["error"] = picojson::value("The save type is not supported");
+  }
+  else
+  {
+    const BrawlbackSaveImport::Result imported = BrawlbackSaveImport::ImportSave(
+        *type, option("brawlback_import_save"), option("brawlback_import_game_id"),
+        option("brawlback_import_backup"));
+    if (imported.ok)
+    {
+      result["imported"] = picojson::value(static_cast<double>(imported.imported));
+      result["backedUp"] = picojson::value(static_cast<double>(imported.backed_up));
+    }
+    else
+    {
+      result["error"] = picojson::value(imported.error);
+    }
+  }
+  const bool ok = !result.contains("error");
+  return File::WriteStringToFile(option("brawlback_import_save_output"),
+                                 picojson::value(result).serialize()) &&
+         ok;
 }
 
 static bool QtMsgAlertHandler(const char* caption, const char* text, bool yes_no,
@@ -382,6 +416,13 @@ int main(int argc, char* argv[])
                                 static_cast<const char*>(options.get("brawlback_disc_hash_output")));
     UICommon::Shutdown();
     return hashed ? 0 : 1;
+  }
+
+  if (options.is_set("brawlback_import_save"))
+  {
+    const bool imported = ImportBrawlbackSave(options);
+    UICommon::Shutdown();
+    return imported ? 0 : 1;
   }
 
   if (options.is_set("brawlback_game_list"))
