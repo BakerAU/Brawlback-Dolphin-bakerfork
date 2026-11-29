@@ -121,6 +121,7 @@ add_library(videocommon
   NetPlayChatUI.h
   NetPlayGolfUI.cpp
   NetPlayGolfUI.h
+  NewEfbCopyTracker.h
   OnScreenDisplay.cpp
   OnScreenDisplay.h
   OnScreenUI.cpp
