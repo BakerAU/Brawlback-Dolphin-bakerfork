@@ -12,6 +12,12 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
+#include "Core/HW/WiiSave.h"
+
+namespace IOS::HLE::FS
+{
+class FileSystem;
+}
 
 namespace NetPlay
 {
@@ -28,4 +34,7 @@ bool CompressBufferIntoPacket(std::span<const u8> in_buffer, sf::Packet& packet)
 bool DecompressPacketIntoFile(sf::Packet& packet, const std::string& file_path);
 bool DecompressPacketIntoFolder(sf::Packet& packet, const std::string& folder_path);
 std::optional<std::vector<u8>> DecompressPacketIntoBuffer(sf::Packet& packet);
+
+WiiSave::StoragePointer SelectNetPlayWiiSave(IOS::HLE::FS::FileSystem* configured_fs,
+                                             IOS::HLE::FS::FileSystem* bundled_fs, u64 title_id);
 }  // namespace NetPlay

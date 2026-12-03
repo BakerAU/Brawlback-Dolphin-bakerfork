@@ -93,7 +93,7 @@ void MemoryManager::Init()
 {
   const auto get_mem1_size = [this] {
     if (Config::Get(Config::MAIN_RAM_OVERRIDE_ENABLE))
-      return Config::Get(Config::MAIN_MEM1_SIZE);
+      return std::clamp(Config::Get(Config::MAIN_MEM1_SIZE), MEM1_SIZE_RETAIL, MEM1_SIZE_MAX);
     // The simulated memory size in the game's header was originally used to ask the Apploader to
     // simulate a smaller memory size than that in development systems. That is, it could make the
     // 48 MiB devkit act like a 24 MiB retail console during testing, or any other config.
@@ -106,7 +106,7 @@ void MemoryManager::Init()
   };
   const auto get_mem2_size = [] {
     if (Config::Get(Config::MAIN_RAM_OVERRIDE_ENABLE))
-      return Config::Get(Config::MAIN_MEM2_SIZE);
+      return std::clamp(Config::Get(Config::MAIN_MEM2_SIZE), MEM2_SIZE_RETAIL, MEM2_SIZE_MAX);
     return Memory::MEM2_SIZE_RETAIL;
   };
   m_ram_size_real = get_mem1_size();

@@ -1,6 +1,11 @@
 #include "gekkonet.h"
 
-#include "session.h"
+#include "session/game_session.h"
+#include "session/replay_session.h"
+#include "session/spectator_session.h"
+#include "session/stress_session.h"
+
+#include "log.h"
 
 GEKKONET_API bool gekko_create(GekkoSession** session, GekkoSessionType session_type)
 {
@@ -19,6 +24,10 @@ GEKKONET_API bool gekko_create(GekkoSession** session, GekkoSessionType session_
 
     case GekkoSessionType::GekkoSpectateSession:
         *session = new Gekko::SpectatorSession();
+        break;
+
+    case GekkoSessionType::GekkoReplaySession:
+        *session = new Gekko::ReplaySession();
         break;
 
     default:
@@ -54,6 +63,16 @@ int gekko_add_actor(GekkoSession* session, GekkoPlayerType player_type, GekkoNet
     return session->AddActor(player_type, !addr ? nullptr : addr);
 }
 
+bool gekko_disconnect_actor(GekkoSession* session, int actor)
+{
+    return session->DisconnectActor(actor);
+}
+
+void gekko_set_disconnect_timeout(GekkoSession* session, unsigned int timeout)
+{
+    session->SetDisconnectTimeout(timeout);
+}
+
 void gekko_set_local_delay(GekkoSession* session, int player, unsigned char delay)
 {
     session->SetLocalDelay(player, delay);
@@ -62,6 +81,11 @@ void gekko_set_local_delay(GekkoSession* session, int player, unsigned char dela
 void gekko_set_runahead(GekkoSession* session, unsigned char runahead)
 {
     session->SetRunahead(runahead);
+}
+
+void gekko_set_input_prediction_window(GekkoSession* session, unsigned char window)
+{
+    session->SetInputPredictionWindow(window);
 }
 
 void gekko_add_local_input(GekkoSession* session, int player, void* input)
@@ -84,6 +108,16 @@ float gekko_frames_ahead(GekkoSession* session)
     return session->FramesAhead();
 }
 
+int gekko_spectator_buffered_frames(GekkoSession* session)
+{
+    return session->SpectatorBufferedFrames();
+}
+
+void gekko_network_stats(GekkoSession* session, int player, GekkoNetworkStats* stats)
+{
+    session->NetworkStats(player, stats);
+}
+
 int gekko_current_frame(GekkoSession* session)
 {
     return session->CurrentFrame();
@@ -94,9 +128,9 @@ int gekko_last_received_frame(GekkoSession* session, int player)
     return session->LastReceivedFrame(player);
 }
 
-void gekko_network_stats(GekkoSession* session, int player, GekkoNetworkStats* stats)
+void gekko_set_stress_interval(GekkoSession* session, unsigned int interval)
 {
-    session->NetworkStats(player, stats);
+    session->SetStressInterval(interval);
 }
 
 void gekko_rollback_stats(GekkoSession* session, GekkoRollbackStats* stats)
@@ -107,6 +141,80 @@ void gekko_rollback_stats(GekkoSession* session, GekkoRollbackStats* stats)
 void gekko_network_poll(GekkoSession* session)
 {
     session->NetworkPoll();
+}
+
+bool gekko_start_recording(GekkoSession* session, bool save_initial_state, bool disable_compression)
+{
+    return session->StartRecording(save_initial_state, disable_compression);
+}
+
+const unsigned char* gekko_stop_recording(GekkoSession* session, unsigned int* length)
+{
+    unsigned int len = 0;
+
+    const unsigned char* data = session->StopRecording(len);
+
+    if (length) {
+        *length = len;
+    }
+
+    return data;
+}
+
+const unsigned char* gekko_peek_recording(GekkoSession* session, unsigned int* length)
+{
+    unsigned int len = 0;
+
+    const unsigned char* data = session->PeekRecording(len);
+
+    if (length) {
+        *length = len;
+    }
+
+    return data;
+}
+
+bool gekko_record_checksums(GekkoSession* session, unsigned int interval)
+{
+    return session->RecordChecksums(interval);
+}
+
+bool gekko_set_replay_user_data(GekkoSession* session, const void* data, unsigned int length)
+{
+    return session->SetReplayUserData((const u8*)data, length);
+}
+
+bool gekko_load_replay(GekkoSession* session, const unsigned char* replay_data, unsigned int length)
+{
+    return session->LoadReplay(replay_data, length);
+}
+
+const unsigned char* gekko_replay_user_data(GekkoSession* session, unsigned int* length)
+{
+    unsigned int len = 0;
+
+    const unsigned char* data = session->ReplayUserData(len);
+
+    if (length) {
+        *length = len;
+    }
+
+    return data;
+}
+
+void gekko_set_log_callback(GekkoLogCallback callback)
+{
+    Gekko::SetLogCallback(callback);
+}
+
+void gekko_default_logger(GekkoLogLevel level, const char* message)
+{
+    Gekko::DefaultLogger(level, message);
+}
+
+bool gekko_default_logger_set_file(const char* path)
+{
+    return Gekko::SetDefaultLoggerFile(path);
 }
 
 #ifndef GEKKONET_NO_ASIO
@@ -120,9 +228,9 @@ void gekko_network_poll(GekkoSession* session)
 #define ASIO_STANDALONE
 
 #include "asio/asio.hpp"
-#include <iostream>
+#include <cstring>
 
-static char _buffer[1024];
+static char _buffer[65536];
 static asio::error_code _ec;
 static asio::io_context _io_ctx;
 static asio::ip::udp::endpoint _remote;
@@ -138,29 +246,39 @@ static asio::ip::udp::endpoint STOE(const std::string& str) {
     std::string address = str.substr(0, colon_pos);
     u16 port = (u16)(std::stoi(str.substr(colon_pos + 1)));
 
-    return asio::ip::udp::endpoint(asio::ip::address::from_string(address), port);
+    return asio::ip::udp::endpoint(asio::ip::make_address(address), port);
 }
 
 
 static void asio_send(GekkoNetAddress* addr, const char* data, int length) {
+    if (!_socket) {
+        return;
+    }
+
     std::string address((char*)addr->data, addr->size);
 
-    auto endpoint = STOE(address);
+    asio::ip::udp::endpoint endpoint;
+    try {
+        endpoint = STOE(address);
+    }
+    catch (const std::exception&) {
+        return;
+    }
 
     _socket->send_to(asio::buffer(data, length), endpoint, 0, _ec);
 
     if (_ec) {
-        std::cerr << "send failed: " << _ec.message() << std::endl;
+        Gekko::Log(GekkoLogWarning, "send failed: %s", _ec.message().c_str());
     }
 }
 
 static GekkoNetResult** asio_receive(int* length) {
     _results.clear();
 
-    while (true) {
+    while (_socket) {
         const u32 len = (u32)_socket->receive_from(asio::buffer(_buffer), _remote, 0, _ec);
-        if (_ec && _ec != asio::error::would_block) {
-            // std::cout << "receive failed: " << _ec.message() << std::endl;
+        if (_ec == asio::error::connection_reset || _ec == asio::error::connection_refused) {
+            // an earlier send bounced, the next datagram can still be read.
             continue;
         }
         else if (!_ec) {
@@ -201,28 +319,34 @@ static GekkoNetAdapter default_sock{
 GekkoNetAdapter* gekko_default_adapter(unsigned short port) {
     // in case this has been called before.
     if (_socket) {
-        asio::error_code ec;
-        _socket->shutdown(asio::socket_base::shutdown_type::shutdown_both, ec);
-        _socket->close(ec);
+        try {
+            _socket->shutdown(asio::socket_base::shutdown_type::shutdown_both);
+            _socket->close();
+        }
+        catch (const std::exception& e) {
+            Gekko::Log(GekkoLogWarning, "%s", e.what());
+        }
+
         delete _socket;
         _socket = nullptr;
     }
 
-    // setup socket with SO_REUSEADDR and error checking
+    // setup socket
     asio::error_code ec;
-    auto* sock = new asio::ip::udp::socket(_io_ctx);
-    sock->open(asio::ip::udp::v4(), ec);
+    _socket = new asio::ip::udp::socket(_io_ctx);
+    _socket->open(asio::ip::udp::v4(), ec);
     if (!ec) {
-        sock->set_option(asio::socket_base::reuse_address(true), ec);
-        sock->bind(asio::ip::udp::endpoint(asio::ip::udp::v4(), port), ec);
+        _socket->bind(asio::ip::udp::endpoint(asio::ip::udp::v4(), port), ec);
+    }
+    if (!ec) {
+        _socket->non_blocking(true, ec);
     }
     if (ec) {
-        std::cerr << "GekkoNet: Failed to bind socket on port " << port << ": " << ec.message() << '\n';
-        delete sock;
+        Gekko::Log(GekkoLogError, "failed to open the default adapter on port %u: %s", (u32)port, ec.message().c_str());
+        delete _socket;
+        _socket = nullptr;
         return nullptr;
     }
-    sock->non_blocking(true, ec);
-    _socket = sock;
 
     return &default_sock;
 }

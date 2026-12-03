@@ -1,6 +1,8 @@
-#include "session.h"
-#include <algorithm>
-#include <cassert>
+#include "session/stress_session.h"
+
+#include <cstring>
+
+#include "log.h"
 
 
 Gekko::StressSession::StressSession()
@@ -17,7 +19,6 @@ void Gekko::StressSession::Init(GekkoConfig* config)
 
     // check distance
     _check_distance = _config.check_distance;
-    _stress_interval = std::max(1u, _config.stress_interval);
 
     // setup input buffer for the players
     _sync.Init(_config.num_players, _config.input_size);
@@ -39,11 +40,6 @@ void Gekko::StressSession::SetLocalDelay(i32 player, u8 delay)
             _sync.SetLocalDelay(player, delay);
         }
     }
-}
-
-void Gekko::StressSession::SetNetAdapter(GekkoNetAdapter* adapter)
-{
-   // no adapters used in stress sessions.
 }
 
 i32 Gekko::StressSession::AddActor(GekkoPlayerType type, GekkoNetAddress* addr)
@@ -80,6 +76,9 @@ GekkoGameEvent** Gekko::StressSession::UpdateSession(i32* count)
     _session_events.Reset();
     _game_events.Reset();
 
+    // store the frames that went by for the replay
+    UpdateRecording();
+
     Frame current = _sync.GetCurrentFrame();
     if (_check_distance > 0 && current > _check_distance &&
         (static_cast<u32>(current) % _stress_interval) == 0) {
@@ -112,19 +111,58 @@ GekkoSessionEvent** Gekko::StressSession::Events(i32* count)
     return _session_events.GetRecentEvents().data();
 }
 
-f32 Gekko::StressSession::FramesAhead()
+bool Gekko::StressSession::StartRecording(bool save_initial_state, bool disable_compression)
 {
-    return 0.f;
+    return _replay.StartRecording(_config, _sync.GetCurrentFrame(), save_initial_state, disable_compression);
 }
 
-void Gekko::StressSession::NetworkStats(i32 player, GekkoNetworkStats* stats)
+const u8* Gekko::StressSession::StopRecording(u32& length)
 {
-    // no stats for now.
+    FlushRecording();
+
+    return _replay.StopRecording(length);
 }
 
-void Gekko::StressSession::NetworkPoll()
+const u8* Gekko::StressSession::PeekRecording(u32& length)
 {
-    // stress sessions are local only
+    FlushRecording();
+
+    return _replay.PeekRecording(length);
+}
+
+void Gekko::StressSession::FlushRecording()
+{
+    // the game handled the events of the last update by now, keep what they confirmed.
+    if (_replay.IsRecording() && !_replay.NeedsState()) {
+        _replay.RecordInputs(_sync);
+        _replay.RecordChecksums(_storage, _sync.GetCurrentFrame() - 1);
+    }
+}
+
+bool Gekko::StressSession::RecordChecksums(u32 interval)
+{
+    return _replay.SetChecksumInterval(interval);
+}
+
+bool Gekko::StressSession::SetReplayUserData(const u8* data, u32 length)
+{
+    return _replay.SetUserData(data, length);
+}
+
+void Gekko::StressSession::UpdateRecording()
+{
+    if (!_replay.IsRecording()) {
+        return;
+    }
+
+    if (_replay.NeedsState()) {
+        _game_events.AddStateSaveEvent(_sync.GetCurrentFrame() - 1, _replay.PendingState());
+    }
+
+    _replay.RecordInputs(_sync);
+
+    // a local session has no unconfirmed frames, every frame it saved is final.
+    _replay.RecordChecksums(_storage, _sync.GetCurrentFrame() - 1);
 }
 
 void Gekko::StressSession::HandleRollback()
@@ -144,7 +182,7 @@ void Gekko::StressSession::HandleRollback()
     }
 
     // make sure that we are back where we started.
-    assert(_sync.GetCurrentFrame() == current);
+    GEKKO_ASSERT(_sync.GetCurrentFrame() == current);
 }
 
 void Gekko::StressSession::CheckForDesyncs(Frame check_frame)
@@ -167,5 +205,5 @@ void Gekko::StressSession::CheckForDesyncs(Frame check_frame)
             // not in the history? then add it.
             _checksum_history.emplace(check_frame, state->checksum);
         }
-    }
+    } 
 }

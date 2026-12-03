@@ -1,60 +1,40 @@
 #include "backend.h"
 
-#include <cassert>
-#include <atomic>
-#include <chrono>
+#include "log.h"
+
 #include <climits>
-#include <cstdint>
+#include <cstring>
+#include <random>
 
-namespace
-{
-    u16 GenerateSessionMagic()
-    {
-        static std::atomic<unsigned int> counter{1};
-
-        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-        const unsigned int sequence = counter.fetch_add(1, std::memory_order_relaxed);
-        std::uintptr_t stack_addr = reinterpret_cast<std::uintptr_t>(&sequence);
-
-        std::uint64_t mixed = static_cast<std::uint64_t>(now);
-        mixed ^= static_cast<std::uint64_t>(sequence) * 0x9e3779b97f4a7c15ull;
-        mixed ^= static_cast<std::uint64_t>(stack_addr);
-        mixed ^= mixed >> 33;
-        mixed *= 0xff51afd7ed558ccdull;
-        mixed ^= mixed >> 33;
-
-        u16 magic = static_cast<u16>((mixed ^ (mixed >> 16) ^ (mixed >> 32) ^ (mixed >> 48)) & 0xffffu);
-        return magic == 0 ? 1 : magic;
-    }
-}
-
-// register poly types.
-namespace
-{
-    zpp::serializer::register_types<
-        zpp::serializer::make_type<Gekko::SyncMsg, zpp::serializer::make_id("Gekko::SyncMsg")>,
-        zpp::serializer::make_type<Gekko::InputMsg, zpp::serializer::make_id("Gekko::InputMsg")>,
-        zpp::serializer::make_type<Gekko::InputAckMsg, zpp::serializer::make_id("Gekko::InputAckMsg")>,
-        zpp::serializer::make_type<Gekko::SessionHealthMsg, zpp::serializer::make_id("Gekko::SessionHealthMsg")>,
-        zpp::serializer::make_type<Gekko::NetworkHealthMsg, zpp::serializer::make_id("Gekko::NetworkHealthMsg")>
-    > _;
-}
+#include "zpp/zpp_bits.h"
 
 Gekko::MessageSystem::MessageSystem()
 {
     _num_players = 0;
 	_input_size = 0;
-	_last_sent_network_check = 0;
+    _state_size = 0;
+    _accept_spectator_state = false;
+    _last_sent_network_check = 0;
+    _disconnect_timeout = NetStats::DISCONNECT_TIMEOUT;
 
-	_session_magic = GenerateSessionMagic();
+    std::random_device device;
+    do {
+        _session_magic = (u32)device();
+    } while (_session_magic == 0);
 
     session_events = SessionEventSystem();
 }
 
-void Gekko::MessageSystem::Init(u8 num_players, u32 input_size)
+void Gekko::MessageSystem::Init(
+    u8 num_players,
+    u32 input_size,
+    u32 state_size,
+    bool accept_spectator_state)
 {
     _num_players = num_players;
 	_input_size = input_size;
+    _state_size = state_size;
+    _accept_spectator_state = accept_spectator_state;
 
     _net_player_queue.resize(num_players);
 
@@ -72,6 +52,8 @@ void Gekko::MessageSystem::NetInputQueue::TrimToAck(Frame min_ack, u32 max_size)
 {
     if (inputs.empty()) return;
 
+    // Brawlback: once peers acknowledge inputs, drop only the acknowledged ones. Capping the
+    // unacknowledged tail would discard inputs a lagging peer still needs, leaving it stalled forever.
     if (min_ack != INT_MAX) {
         const Frame oldest = last_added_input - (Frame)inputs.size() + 1;
         const Frame acked = std::max((Frame)0, min_ack - oldest + 1);
@@ -99,7 +81,7 @@ void Gekko::MessageSystem::AddInput(Frame input_frame, Handle player, u8 input[]
 
     // discard acked inputs (local) or just cap the queue (remote)
     Frame min_ack = remote ? (Frame)INT_MAX : GetMinLastAckedFrame(false);
-    input_q.TrimToAck(min_ack, MAX_INPUT_QUEUE_SIZE);
+    input_q.TrimToAck(min_ack, _accept_spectator_state ? MAX_SPECTATOR_INPUT_QUEUE_SIZE : MAX_INPUT_QUEUE_SIZE);
 }
 
 void Gekko::MessageSystem::AddSpectatorInput(Frame input_frame, u8 input[])
@@ -113,11 +95,14 @@ void Gekko::MessageSystem::AddSpectatorInput(Frame input_frame, u8 input[])
 	}
 
     // discard acked inputs and cap the queue
-    input_q.TrimToAck(GetMinLastAckedFrame(true), MAX_INPUT_QUEUE_SIZE);
+    input_q.TrimToAck(GetMinLastAckedFrame(true), MAX_SPECTATOR_INPUT_QUEUE_SIZE);
 }
 
 void Gekko::MessageSystem::SendPendingOutput(GekkoNetAdapter* host)
 {
+	// A late spectator must load its confirmed state before receiving inputs.
+    SendPendingSpectatorStates(host);
+
 	// send per-peer input packets to remotes
 	if (!remotes.empty() && !locals.empty()) {
 		for (auto& peer : remotes) {
@@ -139,6 +124,12 @@ void Gekko::MessageSystem::SendPendingOutput(GekkoNetAdapter* host)
 	if (!spectators.empty()) {
 		HandleTooFarBehindActors(true);
 	}
+
+	// notify peers about fresh disconnects
+	SendPendingDisconnects();
+
+	// exchange input claims for disconnected players
+	SendPendingClaims();
 
 	// drain remaining messages (acks, sync, health, etc.)
 	while (!_pending_output.empty()) {
@@ -163,18 +154,20 @@ void Gekko::MessageSystem::HandleData(GekkoNetAdapter* host, GekkoNetResult** da
         auto addr = NetAddress(res->addr.data, res->addr.size);
 
         _bin_buffer.clear();
+        _bin_buffer.insert(_bin_buffer.begin(), (u8*)res->data, (u8*)res->data + res->data_len);
 
-        try {
-            _bin_buffer.insert(_bin_buffer.begin(), (u8*)res->data, (u8*)res->data + res->data_len);
+        NetPacket pkt;
+        // Cap how much the archive will allocate from a length prefix. Untrusted
+        // datagrams can claim a huge size before the bytes are shown to be there,
+        // so without this a single packet can force a multi-gigabyte allocation.
+        // The default adapter receives into a 64 KiB buffer, so valid packets fit.
+        zpp::bits::in in(_bin_buffer, zpp::bits::alloc_limit<65536>{});
 
-            NetPacket pkt;
-            zpp::serializer::memory_input_archive in(_bin_buffer);
-            in(pkt.header, pkt.body);
-
-            ParsePacket(addr, pkt, res->data_len);
+        if (failure(in(pkt.header, pkt.body))) {
+            Log(GekkoLogWarning, "failed to deserialize packet");
         }
-        catch (const std::exception&) {
-            printf("failed to deserialize packet\n");
+        else {
+            ParsePacket(addr, pkt, res->data_len);
         }
 
         // cleanup :)
@@ -198,13 +191,13 @@ void Gekko::MessageSystem::SendSyncRequest(NetAddress* addr)
 	message->pkt.header.type = SyncRequest;
 	message->pkt.header.magic = 0;
 
-    auto body = std::make_unique<SyncMsg>();
-    body->rng_data = _session_magic;
+    SyncMsg body = {};
+    body.rng_data = _session_magic;
 
-    message->pkt.body = std::move(body);
+    message->pkt.body = body;
 }
 
-void Gekko::MessageSystem::SendSyncResponse(NetAddress* addr, u16 magic)
+void Gekko::MessageSystem::SendSyncResponse(NetAddress* addr, u32 magic)
 {
     if (!addr || magic == 0) {
         return;
@@ -217,10 +210,86 @@ void Gekko::MessageSystem::SendSyncResponse(NetAddress* addr, u16 magic)
 	message->pkt.header.type = SyncResponse;
 	message->pkt.header.magic = magic;
 
-    auto body = std::make_unique<SyncMsg>();
-    body->rng_data = _session_magic;
+    SyncMsg body = {};
+    body.rng_data = _session_magic;
 
-    message->pkt.body = std::move(body);
+    message->pkt.body = body;
+}
+
+void Gekko::MessageSystem::SendDisconnect(NetAddress* addr, u32 magic)
+{
+    if (!addr || magic == 0) {
+        return;
+    }
+
+    _pending_output.push(std::make_unique<NetData>());
+    auto& message = _pending_output.back();
+
+    message->addr.Copy(addr);
+    message->pkt.header.type = Disconnect;
+    message->pkt.header.magic = magic;
+
+    message->pkt.body = DisconnectMsg();
+}
+
+void Gekko::MessageSystem::SendPendingDisconnects()
+{
+    const u64 now = TimeSinceEpoch();
+
+    std::vector<std::unique_ptr<Player>>* current = &remotes;
+    for (u32 i = 0; i < 2; i++)
+    {
+        if (i == 1) {
+            current = &spectators;
+        }
+
+        for (auto& actor : *current) {
+            if (actor->disconnect_msgs_left == 0 || actor->GetStatus() != Disconnected) {
+                continue;
+            }
+
+            // without an address or a finished handshake the message cant be delivered.
+            if (actor->address.GetSize() == 0 || actor->session_magic == 0) {
+                actor->disconnect_msgs_left = 0;
+                continue;
+            }
+
+            // dont want to spam the network with disconnect packets
+            if (actor->last_disconnect_msg_time + NetStats::DISCONNECT_MSG_DELAY > now) {
+                continue;
+            }
+
+            SendDisconnect(&actor->address, actor->session_magic);
+            actor->last_disconnect_msg_time = now;
+            actor->disconnect_msgs_left--;
+        }
+    }
+
+    for (auto iter = _pending_disconnects.begin(); iter != _pending_disconnects.end(); ) {
+        auto& pending = *iter;
+
+        if (pending->messages_left == 0 || pending->address.GetSize() == 0 ||
+            pending->session_magic == 0) {
+            iter = _pending_disconnects.erase(iter);
+            continue;
+        }
+
+        if (pending->last_message_time + NetStats::DISCONNECT_MSG_DELAY > now) {
+            ++iter;
+            continue;
+        }
+
+        SendDisconnect(&pending->address, pending->session_magic);
+        pending->last_message_time = now;
+        pending->messages_left--;
+
+        if (pending->messages_left == 0) {
+            iter = _pending_disconnects.erase(iter);
+        }
+        else {
+            ++iter;
+        }
+    }
 }
 
 void Gekko::MessageSystem::SendInputAck(Handle player, Frame frame, i8 local_advantage)
@@ -238,11 +307,11 @@ void Gekko::MessageSystem::SendInputAck(Handle player, Frame frame, i8 local_adv
 	message->pkt.header.magic = plyr->session_magic;
 	message->pkt.header.type = InputAck;
 
-    auto body = std::make_unique<InputAckMsg>();
-	body->ack_frame = frame;
-	body->frame_advantage = local_advantage;
+    InputAckMsg body = {};
+	body.ack_frame = frame;
+	body.frame_advantage = local_advantage;
 
-    message->pkt.body = std::move(body);
+    message->pkt.body = body;
 }
 
 std::vector<Handle> Gekko::MessageSystem::GetRemoteHandlesForAddress(NetAddress* addr)
@@ -256,7 +325,7 @@ std::vector<Handle> Gekko::MessageSystem::GetRemoteHandlesForAddress(NetAddress*
 	return result;
 }
 
-Gekko::Player* Gekko::MessageSystem::GetPlayerByHandle(Handle handle)
+Gekko::Player* Gekko::MessageSystem::GetPlayerByHandle(Handle handle) 
 {
     std::vector<std::unique_ptr<Player>>* current = &locals;
     for (u32 i = 0; i < 2; i++)
@@ -275,7 +344,7 @@ Gekko::Player* Gekko::MessageSystem::GetPlayerByHandle(Handle handle)
 	return nullptr;
 }
 
-Frame Gekko::MessageSystem::GetMinLastAckedFrame(bool spectator)
+Frame Gekko::MessageSystem::GetMinLastAckedFrame(bool spectator) 
 {
 	Frame min = INT_MAX;
 	for (auto& player : spectator ? spectators : remotes) {
@@ -324,6 +393,7 @@ bool Gekko::MessageSystem::CheckStatusActors()
                     else {
                         player->SetStatus(Connected);
                         session_events.AddPlayerConnectedEvent(player->handle);
+                        Log(GekkoLogInfo, "actor %d connected", player->handle);
                         result++;
                     }
                 }
@@ -335,6 +405,85 @@ bool Gekko::MessageSystem::CheckStatusActors()
 	return result == 0;
 }
 
+bool Gekko::MessageSystem::DisconnectActor(Handle handle)
+{
+    // disconnecting a local actor means leaving the session, so drop every peer.
+    for (auto& local : locals) {
+        if (local->handle == handle) {
+            if (local->GetStatus() == Disconnected) {
+                Log(GekkoLogWarning, "cannot disconnect actor %d, it already left the session", handle);
+                return false;
+            }
+
+            local->SetStatus(Disconnected);
+
+            std::vector<std::unique_ptr<Player>>* current = &remotes;
+            for (u32 i = 0; i < 2; i++)
+            {
+                if (i == 1) {
+                    current = &spectators;
+                }
+
+                for (auto& actor : *current) {
+                    if (actor->GetStatus() != Disconnected) {
+                        MarkActorDisconnected(actor.get(), "the local player left the session");
+                    }
+                    actor->disconnect_msgs_left = NUM_DISCONNECT_MSGS;
+                }
+            }
+            return true;
+        }
+    }
+
+    // find the requested remote actor or spectator.
+    Player* target = nullptr;
+
+    std::vector<std::unique_ptr<Player>>* current = &remotes;
+    for (u32 i = 0; i < 2; i++)
+    {
+        if (i == 1) {
+            current = &spectators;
+        }
+
+        for (auto& actor : *current) {
+            if (actor->handle == handle) {
+                target = actor.get();
+                break;
+            }
+        }
+    }
+
+    if (!target || target->GetStatus() == Disconnected) {
+        Log(GekkoLogWarning, "cannot disconnect actor %d, it is unknown or already disconnected", handle);
+        return false;
+    }
+
+    // an address is a single connection, so drop every actor that shares it.
+    current = &remotes;
+    for (u32 i = 0; i < 2; i++)
+    {
+        if (i == 1) {
+            current = &spectators;
+        }
+
+        for (auto& actor : *current) {
+            const bool same_peer = actor.get() == target ||
+                (target->address.GetSize() != 0 && actor->address.Equals(target->address));
+
+            if (!same_peer) {
+                continue;
+            }
+
+            if (actor->GetStatus() != Disconnected) {
+                MarkActorDisconnected(actor.get(), "dropped by this session");
+            }
+            actor->disconnect_msgs_left = NUM_DISCONNECT_MSGS;
+        }
+    }
+
+    return true;
+}
+
 void Gekko::MessageSystem::SendSessionHealth(Frame frame, u32 checksum)
 {
     _pending_output.push(std::make_unique<NetData>());
@@ -343,11 +492,11 @@ void Gekko::MessageSystem::SendSessionHealth(Frame frame, u32 checksum)
     // the address and magic is set later so dont worry about it now
     message->pkt.header.type = SessionHealth;
 
-    auto body = std::make_unique<SessionHealthMsg>();
-    body->frame = frame;
-    body->checksum = checksum;
+    SessionHealthMsg body = {};
+    body.frame = frame;
+    body.checksum = checksum;
 
-    message->pkt.body = std::move(body);
+    message->pkt.body = body;
 }
 
 void Gekko::MessageSystem::SendNetworkHealth()
@@ -365,11 +514,11 @@ void Gekko::MessageSystem::SendNetworkHealth()
     // the address and magic is set later so dont worry about it now
     message->pkt.header.type = NetworkHealth;
 
-    auto body = std::make_unique<NetworkHealthMsg>();
-    body->send_time = now;
-    body->received = false;
+    NetworkHealthMsg body = {};
+    body.send_time = now;
+    body.received = false;
 
-    message->pkt.body = std::move(body);
+    message->pkt.body = body;
 
     _last_sent_network_check = now;
 }
@@ -384,8 +533,221 @@ std::deque<std::unique_ptr<u8[]>>& Gekko::MessageSystem::GetNetPlayerQueue(Handl
     return _net_player_queue[player].inputs;
 }
 
+void Gekko::MessageSystem::ReclaimDisconnectedSpectators()
+{
+    for (auto iter = spectators.begin(); iter != spectators.end(); ) {
+        auto& spectator = *iter;
+        if (spectator->GetStatus() != Disconnected) {
+            ++iter;
+            continue;
+        }
+
+        if (spectator->disconnect_msgs_left > 0 && spectator->address.GetSize() > 0 &&
+            spectator->session_magic != 0) {
+            auto pending = std::make_unique<PendingDisconnect>();
+            pending->address.Copy(&spectator->address);
+            pending->session_magic = spectator->session_magic;
+            pending->messages_left = spectator->disconnect_msgs_left;
+            pending->last_message_time = spectator->last_disconnect_msg_time;
+            _pending_disconnects.push_back(std::move(pending));
+        }
+
+        iter = spectators.erase(iter);
+    }
+}
+
+Frame Gekko::MessageSystem::GetOldestSpectatorInput()
+{
+    const auto& queue = _net_spectator_queue;
+    return queue.last_added_input - (Frame)queue.inputs.size() + 1;
+}
+
+void Gekko::MessageSystem::SetSpectatorState(
+    Handle spectator,
+    Frame frame,
+    const u8* state,
+    u32 state_size)
+{
+    if (!state || state_size == 0 || state_size > _state_size) {
+        return;
+    }
+
+    for (auto& player : spectators) {
+        if (player->handle != spectator || player->GetStatus() == Disconnected) {
+            continue;
+        }
+
+        player->spectator_state.assign(state, state + state_size);
+        player->spectator_state_frame = frame;
+        player->spectator_state_configured = true;
+        player->spectator_state_acked = false;
+        player->last_spectator_state_send_time = 0;
+        player->stats.last_acked_frame = frame;
+        player->input_cache.packets.clear();
+        return;
+    }
+}
+
+bool Gekko::MessageSystem::TakeSpectatorState(Frame& frame, std::vector<u8>& state)
+{
+    if (!_incoming_spectator_state.ready) {
+        return false;
+    }
+
+    frame = _incoming_spectator_state.frame;
+    state = _incoming_spectator_state.state;
+    _incoming_spectator_state.ready = false;
+    _incoming_spectator_state.taken = true;
+    return true;
+}
+
+void Gekko::MessageSystem::SetDisconnectTimeout(u32 timeout)
+{
+    _disconnect_timeout = timeout;
+}
+
+Frame Gekko::MessageSystem::GetDisconnectHoldFrame()
+{
+    // dont treat the frames just past a disconnect as confirmed right away,
+    // a peer may still claim to hold more inputs for the disconnected player.
+    Frame frame = INT32_MAX;
+    const u64 now = TimeSinceEpoch();
+
+    for (auto& actor : remotes) {
+        if (actor->GetStatus() != Disconnected || actor->handle >= _num_players) {
+            continue;
+        }
+
+        // the hold ends once every peer agreed to our claim or had enough time to.
+        if (now - actor->last_claim_raise_time >= NetStats::DISCONNECT_CLAIM_HOLD) {
+            continue;
+        }
+
+        bool settled = true;
+        for (auto& peer : remotes) {
+            if (peer->GetStatus() != Connected) {
+                continue;
+            }
+            auto iter = peer->peer_claims.find(actor->handle);
+            if (iter == peer->peer_claims.end() || iter->second != actor->disconnect_frame) {
+                settled = false;
+                break;
+            }
+        }
+
+        if (!settled) {
+            frame = std::min(actor->disconnect_frame, frame);
+        }
+    }
+
+    return frame;
+}
+
+void Gekko::MessageSystem::MarkActorDisconnected(Player* actor, const char* reason)
+{
+    Log(GekkoLogInfo, "actor %d disconnected, %s", actor->handle, reason);
+
+    session_events.AddPlayerDisconnectedEvent(actor->handle);
+    actor->SetStatus(Disconnected);
+    actor->sync_num = 0;
+
+    // spectators dont own an input queue so theres no frame to agree on.
+    if (actor->handle < _num_players) {
+        actor->disconnect_frame = _net_player_queue[actor->handle].last_added_input;
+        actor->last_claim_raise_time = TimeSinceEpoch();
+    }
+}
+
+void Gekko::MessageSystem::SendPendingClaims()
+{
+    const u64 now = TimeSinceEpoch();
+
+    for (auto& actor : remotes) {
+        if (actor->GetStatus() != Disconnected || actor->handle >= _num_players) {
+            continue;
+        }
+
+        // stop claiming once the exchange had plenty of time to settle.
+        if (now - actor->last_claim_raise_time > NetStats::DISCONNECT_TIMEOUT) {
+            continue;
+        }
+
+        // dont want to spam the network with claim packets
+        if (actor->last_claim_sent_time + NetStats::DISCONNECT_MSG_DELAY > now) {
+            continue;
+        }
+
+        // find the peers which have not heard or agreed to our current claim yet.
+        std::vector<Player*> pending;
+        for (auto& peer : remotes) {
+            if (peer->GetStatus() != Connected ||
+                peer->address.GetSize() == 0 || peer->session_magic == 0) {
+                continue;
+            }
+
+            auto claimed = peer->peer_claims.find(actor->handle);
+            auto sent = peer->peer_claims_sent.find(actor->handle);
+
+            const bool agreed = claimed != peer->peer_claims.end() &&
+                claimed->second == actor->disconnect_frame;
+            const bool told = sent != peer->peer_claims_sent.end() &&
+                sent->second == actor->disconnect_frame;
+
+            if (!agreed || !told) {
+                pending.push_back(peer.get());
+            }
+        }
+
+        if (pending.empty()) {
+            continue;
+        }
+
+        // build the claim carrying the inputs we hold so any peer can catch up.
+        auto& input_q = _net_player_queue[actor->handle];
+
+        DisconnectClaimMsg body = {};
+        body.player = actor->handle;
+        body.last_frame = input_q.last_added_input;
+        body.start_frame = body.last_frame - (Frame)input_q.inputs.size() + 1;
+
+        for (auto& input : input_q.inputs) {
+            body.inputs.insert(body.inputs.end(), input.get(), input.get() + _input_size);
+        }
+
+        for (auto peer : pending) {
+            _pending_output.push(std::make_unique<NetData>());
+            auto& message = _pending_output.back();
+
+            message->addr.Copy(&peer->address);
+            message->pkt.header.type = DisconnectClaim;
+            message->pkt.header.magic = peer->session_magic;
+            message->pkt.body = body;
+
+            peer->peer_claims_sent[actor->handle] = body.last_frame;
+        }
+
+        actor->last_claim_sent_time = now;
+    }
+}
+
+void Gekko::MessageSystem::HandleUnrecoverableGap()
+{
+    // we lack inputs the session agreed on and cant obtain them anymore,
+    // drop every peer since we cant simulate in agreement any longer.
+    for (auto& peer : remotes) {
+        if (peer->GetStatus() != Disconnected) {
+            MarkActorDisconnected(peer.get(), "inputs the session agreed on are missing");
+        }
+    }
+}
+
 void Gekko::MessageSystem::HandleTooFarBehindActors(bool spectator)
 {
+    // a timeout of 0 means the user handles disconnecting themselves.
+    if (_disconnect_timeout == 0) {
+        return;
+    }
+
     const u64 now = TimeSinceEpoch();
 	for (auto& actor : spectator ? spectators : remotes) {
 		if (actor->GetStatus() == Connected) {
@@ -396,10 +758,10 @@ void Gekko::MessageSystem::HandleTooFarBehindActors(bool spectator)
             }
             // check whether messages are being sent if not disconnect.
             const u64 msg_diff = now - actor->stats.last_received_message;
-			if (msg_diff > NetStats::DISCONNECT_TIMEOUT) {
-                session_events.AddPlayerDisconnectedEvent(actor->handle);
-                actor->SetStatus(Disconnected);
-                actor->sync_num = 0;
+			if (msg_diff > _disconnect_timeout) {
+                MarkActorDisconnected(actor.get(), "timed out");
+                // let the actor know it has been dropped in case its still able to receive.
+                actor->disconnect_msgs_left = NUM_DISCONNECT_MSGS;
 			}
 		}
 	}
@@ -416,17 +778,12 @@ void Gekko::MessageSystem::SendDataToAll(NetData* pkt, GekkoNetAdapter* host, bo
     auto& actors = spectators_only ? spectators : remotes;
 
     std::vector<u8> body_buffer;
+    zpp::bits::out body_out(body_buffer);
 
-    try {
-        zpp::serializer::memory_output_archive out(body_buffer);
-        out(pkt->pkt.body);
-    }
-    catch (const std::exception&)
-    {
-        printf("failed to serialize packet body\n");
+    if (failure(body_out(pkt->pkt.body))) {
+        Log(GekkoLogError, "failed to serialize packet body");
         return;
     }
-
 
     for (auto& actor : actors) {
         _bin_buffer.clear();
@@ -435,13 +792,9 @@ void Gekko::MessageSystem::SendDataToAll(NetData* pkt, GekkoNetAdapter* host, bo
             pkt->addr.Copy(&actor->address);
             pkt->pkt.header.magic = actor->session_magic;
 
-            try {
-                zpp::serializer::memory_output_archive out(_bin_buffer);
-                out(pkt->pkt.header);
-            }
-            catch (const std::exception&)
-            {
-                printf("failed to serialize packet header\n");
+            zpp::bits::out out(_bin_buffer);
+            if (failure(out(pkt->pkt.header))) {
+                Log(GekkoLogError, "failed to serialize packet header");
                 continue;
             }
 
@@ -465,13 +818,9 @@ void Gekko::MessageSystem::SendDataTo(NetData* pkt, GekkoNetAdapter* host)
 {
     _bin_buffer.clear();
 
-    try {
-        zpp::serializer::memory_output_archive out(_bin_buffer);
-        out(pkt->pkt.header, pkt->pkt.body);
-    }
-    catch (const std::exception&)
-    {
-        printf("failed to serialize packet\n");
+    zpp::bits::out out(_bin_buffer);
+    if (failure(out(pkt->pkt.header, pkt->pkt.body))) {
+        Log(GekkoLogError, "failed to serialize packet");
         return;
     }
 
@@ -522,7 +871,7 @@ void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 pac
             OnSyncRequest(addr, pkt);
         }
         else {
-            printf("dropped packet!\n");
+            Log(GekkoLogInfo, "dropped packet from an unknown session");
         }
     }
     else {
@@ -544,8 +893,20 @@ void Gekko::MessageSystem::ParsePacket(NetAddress& addr, NetPacket& pkt, u32 pac
         case NetworkHealth:
             OnNetworkHealth(addr, pkt);
             return;
+        case SpectatorState:
+            OnSpectatorState(addr, pkt);
+            return;
+        case SpectatorStateAck:
+            OnSpectatorStateAck(addr, pkt);
+            return;
+        case Disconnect:
+            OnDisconnect(addr, pkt);
+            return;
+        case DisconnectClaim:
+            OnDisconnectClaim(addr, pkt);
+            return;
         default:
-            assert(false && "cannot process an unknown event!");
+            Log(GekkoLogWarning, "dropped packet with unknown type %u", (u32)pkt.header.type);
             return;
         }
     }
@@ -555,7 +916,11 @@ void Gekko::MessageSystem::OnSyncRequest(NetAddress& addr, NetPacket& pkt)
 {
     i32 should_send = 0;
     u64 now = TimeSinceEpoch();
-    auto body = (SyncMsg*)pkt.body.get();
+    auto body = std::get_if<SyncMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
 
     // handle requests and set the peer its session magic for both remotes and spectators
     std::vector<std::unique_ptr<Player>>* current = &remotes;
@@ -567,6 +932,9 @@ void Gekko::MessageSystem::OnSyncRequest(NetAddress& addr, NetPacket& pkt)
 
         for (auto& player : *current) {
             if (player->address.Equals(addr)) {
+                // Brawlback: SyncRequest is accepted without our session magic, so a spoofed one
+                // must not re-key a peer that already finished the handshake. Answer it again so a
+                // peer that missed our responses can still complete.
                 if (player->GetStatus() == Connected) {
                     should_send++;
                     continue;
@@ -582,8 +950,8 @@ void Gekko::MessageSystem::OnSyncRequest(NetAddress& addr, NetPacket& pkt)
     }
 
     if (should_send > 0) {
-		// send a packet containing the local session magic
-		SendSyncResponse(&addr, body->rng_data);
+	    // send a packet containing the local session magic
+	    SendSyncResponse(&addr, body->rng_data);
     }
 }
 
@@ -591,7 +959,11 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
 {
     i32 should_send = 0;
     u64 now = TimeSinceEpoch();
-    auto body = (SyncMsg*)pkt.body.get();
+    auto body = std::get_if<SyncMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
 
     // handle sync responses for both remotes and spectators
     std::vector<std::unique_ptr<Player>>* current = &remotes;
@@ -625,6 +997,7 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
                 if (player->sync_num >= NUM_TO_SYNC) {
                     player->SetStatus(Connected);
                     session_events.AddPlayerConnectedEvent(player->handle);
+                    Log(GekkoLogInfo, "actor %d connected", player->handle);
                     continue;
                 }
             }
@@ -632,27 +1005,42 @@ void Gekko::MessageSystem::OnSyncResponse(NetAddress& addr, NetPacket& pkt)
     }
 
     if (should_send > 0) {
-        // send a packet containing the local session magic
-        SendSyncResponse(&addr, body->rng_data);
+    	// send a packet containing the local session magic
+    	SendSyncResponse(&addr, body->rng_data);
     }
 }
 
 void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
 {
-    auto body = (InputMsg*)pkt.body.get();
+    auto body = std::get_if<InputMsg>(&pkt.body);
 
-    // RLE decompress if the sender compressed this packet
+    if (!body) {
+        return;
+    }
+
+    const bool is_spectator = (pkt.header.type == SpectatorInputs);
+
+    // reverse RLE + delta if the sender compressed this packet
     if (body->compressed) {
+        if (body->inputs.size() % 2 != 0) {
+            Log(GekkoLogWarning, "dropped input packet with a mismatched size");
+            return;
+        }
+
         auto decompressed = Compression::RLEDecode(body->inputs.data(), (u32)body->inputs.size());
-        body->inputs = std::move(decompressed);
+        const u32 stride = is_spectator ? _input_size * _num_players : _input_size;
+        body->inputs = Compression::DeltaDecode(decompressed.data(), (u32)decompressed.size(), stride);
     }
 
     const Frame start_frame = body->start_frame;
     const u32 input_count = body->input_count;
 
-    const bool is_spectator = (pkt.header.type == SpectatorInputs);
-
     if (is_spectator) {
+        if ((u64)input_count * _num_players * _input_size > body->inputs.size()) {
+            Log(GekkoLogWarning, "dropped input packet with a mismatched size");
+            return;
+        }
+
         for (u32 frame_idx = 0; frame_idx < input_count; frame_idx++) {
             const Frame recv_frame = start_frame + frame_idx;
             const u32 frame_offset = frame_idx * _num_players * _input_size;
@@ -665,6 +1053,11 @@ void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
     } else {
         auto handles = GetRemoteHandlesForAddress(&addr);
         const u32 player_count = (u32)handles.size();
+
+        if ((u64)input_count * player_count * _input_size > body->inputs.size()) {
+            Log(GekkoLogWarning, "dropped input packet with a mismatched size");
+            return;
+        }
 
         for (u32 i = 0; i < player_count; i++) {
             const u32 player_offset = i * input_count * _input_size;
@@ -685,7 +1078,12 @@ void Gekko::MessageSystem::OnInputs(NetAddress& addr, NetPacket& pkt)
 
 void Gekko::MessageSystem::OnInputAck(NetAddress& addr, NetPacket& pkt)
 {
-    auto body = (InputAckMsg*)pkt.body.get();
+    auto body = std::get_if<InputAckMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
+
     const Frame ack_frame = body->ack_frame;
     const i8 remote_advantage = (i8)body->frame_advantage;
 
@@ -705,7 +1103,11 @@ void Gekko::MessageSystem::OnInputAck(NetAddress& addr, NetPacket& pkt)
 
 void Gekko::MessageSystem::OnSessionHealth(NetAddress& addr, NetPacket& pkt)
 {
-    auto body = (SessionHealthMsg*)pkt.body.get();
+    auto body = std::get_if<SessionHealthMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
 
     const Frame frame = body->frame;
     const u32 checksum = body->checksum;
@@ -729,7 +1131,11 @@ void Gekko::MessageSystem::OnSessionHealth(NetAddress& addr, NetPacket& pkt)
 
 void Gekko::MessageSystem::OnNetworkHealth(NetAddress& addr, NetPacket& pkt)
 {
-    auto body = (NetworkHealthMsg*)pkt.body.get();
+    auto body = std::get_if<NetworkHealthMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
 
     // ok if its not a returned packet then update it and send it back to its specifc peer.
     if (!body->received) {
@@ -760,11 +1166,11 @@ void Gekko::MessageSystem::OnNetworkHealth(NetAddress& addr, NetPacket& pkt)
         message->pkt.header.magic = player->session_magic;
         message->pkt.header.type = NetworkHealth;
 
-        auto new_body = std::make_unique<NetworkHealthMsg>();
-        new_body->send_time = body->send_time;
-        new_body->received = true;
+        NetworkHealthMsg new_body = {};
+        new_body.send_time = body->send_time;
+        new_body.received = true;
 
-        message->pkt.body = std::move(new_body);
+        message->pkt.body = new_body;
         message->addr.Copy(&addr);
         return;
     }
@@ -787,13 +1193,261 @@ void Gekko::MessageSystem::OnNetworkHealth(NetAddress& addr, NetPacket& pkt)
     }
 }
 
+void Gekko::MessageSystem::OnSpectatorState(NetAddress& addr, NetPacket& pkt)
+{
+    auto body = std::get_if<SpectatorStateMsg>(&pkt.body);
+
+    if (!_accept_spectator_state || !body || _state_size == 0 || body->total_size == 0 ||
+        body->total_size > _state_size || body->state.empty() ||
+        body->offset % SPECTATOR_STATE_CHUNK_SIZE != 0 ||
+        body->offset >= body->total_size ||
+        body->state.size() > SPECTATOR_STATE_CHUNK_SIZE ||
+        body->state.size() > body->total_size - body->offset) {
+        return;
+    }
+
+    const u32 chunk_count =
+        1 + (body->total_size - 1) / SPECTATOR_STATE_CHUNK_SIZE;
+    const u32 chunk = body->offset / SPECTATOR_STATE_CHUNK_SIZE;
+    const u32 expected_size = std::min(
+        SPECTATOR_STATE_CHUNK_SIZE,
+        body->total_size - body->offset
+    );
+
+    if (chunk >= chunk_count || body->state.size() != expected_size) {
+        return;
+    }
+
+    auto& incoming = _incoming_spectator_state;
+    if (incoming.active && body->frame < incoming.frame) {
+        return;
+    }
+
+    if (incoming.active && body->frame == incoming.frame &&
+        body->total_size != incoming.total_size) {
+        return;
+    }
+
+    if (!incoming.active || body->frame > incoming.frame) {
+        incoming.active = true;
+        incoming.ready = false;
+        incoming.taken = false;
+        incoming.frame = body->frame;
+        incoming.total_size = body->total_size;
+        incoming.received_chunks = 0;
+        incoming.state.resize(body->total_size);
+        incoming.chunks.assign(chunk_count, false);
+    }
+
+    if (!incoming.chunks[chunk]) {
+        std::memcpy(incoming.state.data() + body->offset, body->state.data(), body->state.size());
+        incoming.chunks[chunk] = true;
+        incoming.received_chunks++;
+    }
+
+    if (incoming.received_chunks != incoming.chunks.size()) {
+        return;
+    }
+
+    if (!incoming.taken) {
+        incoming.ready = true;
+
+        // Inputs after the snapshot must be accepted as a new sequential stream.
+        for (auto& queue : _net_player_queue) {
+            queue.inputs.clear();
+            queue.last_added_input = incoming.frame;
+        }
+    }
+
+    _pending_output.push(std::make_unique<NetData>());
+    auto& message = _pending_output.back();
+    message->addr.Copy(&addr);
+    message->pkt.header.type = SpectatorStateAck;
+    message->pkt.header.magic = 0;
+    for (auto& player : remotes) {
+        if (player->address.Equals(addr)) {
+            message->pkt.header.magic = player->session_magic;
+            break;
+        }
+    }
+
+    if (message->pkt.header.magic == 0) {
+        _pending_output.pop();
+        return;
+    }
+
+    SpectatorStateAckMsg ack = {};
+    ack.frame = incoming.frame;
+    message->pkt.body = ack;
+}
+
+void Gekko::MessageSystem::OnSpectatorStateAck(NetAddress& addr, NetPacket& pkt)
+{
+    auto body = std::get_if<SpectatorStateAckMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
+
+    for (auto& player : spectators) {
+        if (!player->address.Equals(addr) || !player->spectator_state_configured ||
+            player->spectator_state_frame != body->frame) {
+            continue;
+        }
+
+        // The retained input window moved past this state while it was in
+        // flight. Keep the peer gated so the game session sends a newer one.
+        if (body->frame + 1 < GetOldestSpectatorInput()) {
+            return;
+        }
+
+        player->spectator_state_acked = true;
+        player->stats.last_acked_frame = body->frame;
+        player->spectator_state.clear();
+        player->input_cache.packets.clear();
+        return;
+    }
+}
+
+void Gekko::MessageSystem::OnDisconnect(NetAddress& addr, NetPacket& pkt)
+{
+    auto body = std::get_if<DisconnectMsg>(&pkt.body);
+
+    if (!body) {
+        return;
+    }
+
+    // the peer at this address left the session, so every actor it hosts is gone.
+    std::vector<std::unique_ptr<Player>>* current = &remotes;
+    for (u32 i = 0; i < 2; i++)
+    {
+        if (i == 1) {
+            current = &spectators;
+        }
+
+        for (auto& player : *current) {
+            if (player->address.Equals(addr) && player->GetStatus() != Disconnected) {
+                MarkActorDisconnected(player.get(), "it left the session");
+            }
+        }
+    }
+}
+
+void Gekko::MessageSystem::OnDisconnectClaim(NetAddress& addr, NetPacket& pkt)
+{
+    auto body = std::get_if<DisconnectClaimMsg>(&pkt.body);
+
+    if (!body || body->player < 0 || body->player >= _num_players) {
+        return;
+    }
+
+    // the carried inputs must cover the claimed frame range.
+    const u64 expected = (u64)((i64)body->last_frame - body->start_frame + 1) * _input_size;
+    if (body->last_frame < body->start_frame || body->inputs.size() < expected) {
+        return;
+    }
+
+    auto plyr = GetPlayerByHandle(body->player);
+
+    // claims about our own actors are handled by the disconnect message instead.
+    if (!plyr || plyr->GetType() != GekkoRemotePlayer) {
+        return;
+    }
+
+    if (plyr->GetStatus() != Disconnected) {
+        MarkActorDisconnected(plyr, "a peer reported it gone");
+    }
+
+    // remember what the peer claimed so the exchange can settle.
+    for (auto& peer : remotes) {
+        if (peer->address.Equals(addr)) {
+            peer->peer_claims[body->player] = body->last_frame;
+        }
+    }
+
+    if (body->last_frame <= plyr->disconnect_frame) {
+        return;
+    }
+
+    // a raise this late may touch frames the session already confirmed,
+    // failing the session beats silently drifting apart from the other peers.
+    if (TimeSinceEpoch() - plyr->last_claim_raise_time >= NetStats::DISCONNECT_CLAIM_HOLD) {
+        HandleUnrecoverableGap();
+        return;
+    }
+
+    // the peer holds more inputs than we do, catch up using the carried inputs.
+    const Frame next = _net_player_queue[body->player].last_added_input + 1;
+
+    if (next < body->start_frame) {
+        // the gap cant be bridged, the local session cant stay in agreement.
+        HandleUnrecoverableGap();
+        return;
+    }
+
+    for (Frame frame = std::max(next, body->start_frame); frame <= body->last_frame; frame++) {
+        u8* input = &body->inputs[(frame - body->start_frame) * _input_size];
+        AddInput(frame, body->player, input, true);
+    }
+
+    plyr->disconnect_frame = _net_player_queue[body->player].last_added_input;
+    plyr->last_claim_raise_time = TimeSinceEpoch();
+    // announce the raised claim right away so the exchange settles quickly.
+    plyr->last_claim_sent_time = 0;
+}
+
+void Gekko::MessageSystem::SendPendingSpectatorStates(GekkoNetAdapter* host)
+{
+    const u64 now = TimeSinceEpoch();
+
+    for (auto& player : spectators) {
+        if (player->GetStatus() != Connected || !player->requires_spectator_state ||
+            !player->spectator_state_configured || player->spectator_state_acked ||
+            player->spectator_state.empty()) {
+            continue;
+        }
+
+        if (player->last_spectator_state_send_time + NetStats::INPUT_RETRY_INTERVAL > now) {
+            continue;
+        }
+
+        const u32 total_size = (u32)player->spectator_state.size();
+        for (u32 offset = 0; offset < total_size; offset += SPECTATOR_STATE_CHUNK_SIZE) {
+            const u32 chunk_size = std::min(SPECTATOR_STATE_CHUNK_SIZE, total_size - offset);
+
+            SpectatorStateMsg body = {};
+            body.frame = player->spectator_state_frame;
+            body.total_size = total_size;
+            body.offset = offset;
+            body.state.insert(
+                body.state.end(),
+                player->spectator_state.begin() + offset,
+                player->spectator_state.begin() + offset + chunk_size
+            );
+
+            NetData data;
+            data.addr.Copy(&player->address);
+            data.pkt.header.type = SpectatorState;
+            data.pkt.header.magic = player->session_magic;
+            data.pkt.body = std::move(body);
+            SendDataTo(&data, host);
+        }
+
+        player->last_spectator_state_send_time = now;
+    }
+}
+
 void Gekko::MessageSystem::SendInputsToPeer(Player* peer, GekkoNetAdapter* host, bool spectator)
 {
     if (peer->address.GetSize() == 0 || peer->GetStatus() == Disconnected) {
         return;
     }
 
-    const u32 MAX_INPUT_SIZE = 512;
+    if (spectator && peer->requires_spectator_state && !peer->spectator_state_acked) {
+        return;
+    }
+
+    const u32 MAX_INPUT_SIZE = 1024;
     const auto packet_type = spectator ? SpectatorInputs : Inputs;
     auto& queue = spectator ? _net_spectator_queue : _net_player_queue[locals[0]->handle];
     const u32 num_players = spectator ? _num_players : (u32)locals.size();
@@ -820,10 +1474,7 @@ void Gekko::MessageSystem::SendInputsToPeer(Player* peer, GekkoNetAdapter* host,
             data.addr.Copy(&peer->address);
             data.pkt.header.type = packet_type;
             data.pkt.header.magic = peer->session_magic;
-
-            auto message = std::make_unique<InputMsg>();
-            message->Copy(&cached_msg);
-            data.pkt.body = std::move(message);
+            data.pkt.body = cached_msg;
 
             SendDataTo(&data, host);
         }
@@ -834,6 +1485,8 @@ void Gekko::MessageSystem::SendInputsToPeer(Player* peer, GekkoNetAdapter* host,
     // cache miss: rebuild packets for this peer
     const Frame peer_start_frame = std::max(peer->stats.last_acked_frame + 1, queue_oldest_frame);
     const u32 peer_start_idx = (u32)(peer_start_frame - queue_oldest_frame);
+    // Brawlback: last_acked_frame comes from the peer. Never let it push the start past the queue,
+    // which would underflow the count below and read beyond the queued inputs.
     if (peer_start_idx >= q_size) return;
 
     const u32 peer_input_count = q_size - peer_start_idx;
@@ -872,9 +1525,11 @@ void Gekko::MessageSystem::SendInputsToPeer(Player* peer, GekkoNetAdapter* host,
             }
         }
 
-        // RLE compress only when it actually reduces size
+        // delta + RLE, keep only when it actually reduces size
+        const u32 stride = spectator ? _input_size * num_players : _input_size;
         msg.compressed = false;
-        auto compressed = Compression::RLEEncode(msg.inputs.data(), (u32)msg.inputs.size());
+        auto delta = Compression::DeltaEncode(msg.inputs.data(), (u32)msg.inputs.size(), stride);
+        auto compressed = Compression::RLEEncode(delta.data(), (u32)delta.size());
         if (compressed.size() < msg.inputs.size()) {
             msg.inputs = std::move(compressed);
             msg.compressed = true;
@@ -884,15 +1539,13 @@ void Gekko::MessageSystem::SendInputsToPeer(Player* peer, GekkoNetAdapter* host,
         msg.input_count = input_count;
 
         // cache and send
-        InputMsg cached_msg;
-        cached_msg.Copy(&msg);
-        peer->input_cache.packets.push_back(std::move(cached_msg));
+        peer->input_cache.packets.push_back(msg);
 
         NetData data;
         data.addr.Copy(&peer->address);
         data.pkt.header.type = packet_type;
         data.pkt.header.magic = peer->session_magic;
-        data.pkt.body = std::make_unique<InputMsg>(std::move(msg));
+        data.pkt.body = std::move(msg);
 
         SendDataTo(&data, host);
     }
@@ -943,3 +1596,4 @@ void Gekko::AdvantageHistory::SetLocalAdvantage(i8 adv) {
 void Gekko::AdvantageHistory::SetRemoteAdvantage(i8 adv) {
     _remote_frame_adv = adv;
 }
+
