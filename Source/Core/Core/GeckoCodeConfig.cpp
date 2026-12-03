@@ -6,6 +6,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Common/HttpRequest.h"
@@ -149,18 +150,34 @@ std::vector<GeckoCode> LoadCodes(const Common::IniFile& globalIni, const Common:
         ss.seekg(1);
         [[fallthrough]];
       case '$':
+      {
         if (!gcode.name.empty())
           gcodes.push_back(gcode);
         gcode = GeckoCode();
         gcode.enabled = (1 == ss.tellg());  // silly
         gcode.user_defined = (ini == &localIni);
         ss.seekg(1, std::ios_base::cur);
+
+        // Older Brawlback GameConfigs used "$[project] Code name" even though brackets normally
+        // delimit the creator at the end of a Gecko code title. Accept that already-distributed
+        // form without allowing it to produce an empty name and silently discard the code.
+        std::string legacy_creator;
+        if (ss.peek() == '[')
+        {
+          ss.get();
+          std::getline(ss, legacy_creator, ']');
+          ss >> std::ws;
+        }
+
         // read the code name
         std::getline(ss, gcode.name, '[');  // stop at [ character (beginning of contributor name)
         gcode.name = StripWhitespace(gcode.name);
         // read the code creator name
         std::getline(ss, gcode.creator, ']');
+        if (gcode.creator.empty())
+          gcode.creator = std::move(legacy_creator);
         break;
+      }
 
       // notes
       case '*':

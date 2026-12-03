@@ -2451,6 +2451,13 @@ bool NetPlayServer::SyncCodes()
 
     if (!m_managed_gecko_codes_path.empty())
     {
+      if (codes.empty())
+      {
+        ERROR_LOG_FMT(NETPLAY, "Managed Gecko code file contained no valid codes: {}",
+                      m_managed_gecko_codes_path);
+        return false;
+      }
+
       for (Gecko::GeckoCode& code : codes)
         code.enabled = true;
     }
@@ -2461,6 +2468,13 @@ bool NetPlayServer::SyncCodes()
 
     // Create a Gecko Code Vector with just the active codes
     std::vector<Gecko::GeckoCode> active_codes = Gecko::SetAndReturnActiveCodes(codes);
+    if (!m_managed_gecko_codes_path.empty() && active_codes.empty())
+    {
+      ERROR_LOG_FMT(NETPLAY, "Managed Gecko code file produced no active codes: {}",
+                    m_managed_gecko_codes_path);
+      return false;
+    }
+
     // PatchEngine reloads codes while booting. Keep the host on the same immutable synchronized
     // payload sent to clients instead of letting it fall back to its normal GameINI.
     Gecko::UpdateSyncedCodes(active_codes);

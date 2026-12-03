@@ -201,11 +201,24 @@ static bool LoadManagedGeckoCodes(const std::string& path)
 
   Common::IniFile global_ini;
   std::vector<Gecko::GeckoCode> codes = Gecko::LoadCodes(global_ini, local_ini);
+  if (codes.empty())
+  {
+    ERROR_LOG_FMT(NETPLAY,
+                  "Managed Gecko code file loaded but contained no valid codes: {}", path);
+    return false;
+  }
+
   for (Gecko::GeckoCode& code : codes)
     code.enabled = true;
 
   Config::SetCurrent(Config::MAIN_ENABLE_CHEATS, true);
   const std::vector<Gecko::GeckoCode> active_codes = Gecko::SetAndReturnActiveCodes(codes);
+  if (active_codes.empty())
+  {
+    ERROR_LOG_FMT(NETPLAY, "Managed Gecko code file produced no active codes: {}", path);
+    return false;
+  }
+
   Gecko::UpdateSyncedCodes(active_codes);
   Config::SetCurrent(Config::SESSION_CODE_SYNC_OVERRIDE, true);
   NOTICE_LOG_FMT(NETPLAY, "Managed launch: loaded {} Gecko code(s) from '{}'", active_codes.size(),
@@ -2444,7 +2457,7 @@ void MainWindow::StartManagedNetPlay()
       Config::SetCurrent(Config::GetInfoForWiimoteSource(port),
                          is_wiimote ? WiimoteSource::Emulated : WiimoteSource::None);
     }
-    Rollback::ApplySessionEmulationSettingsToCurrentRun();
+    Rollback::ApplySessionEmulationSettingsToCurrentRun(Rollback::GetNetplayReplayCPUThread());
     if (!Rollback::StartNetplayReplaySession(disable_project_plus_music))
     {
       Rollback::StopNetplayReplay();

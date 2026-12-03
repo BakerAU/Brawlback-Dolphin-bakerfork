@@ -9,14 +9,18 @@
 #include "Core/NetPlayProto.h"
 #include "Core/Rollback/SessionSettings.h"
 
-TEST(SessionSettings, SessionRunsDualCore)
+TEST(SessionSettings, SessionPreservesPerGameCoreMode)
 {
   NetPlay::NetSettings settings;
+  settings.cpu_thread = false;
   Rollback::ApplySessionEmulationSettings(&settings);
-
-  EXPECT_TRUE(settings.cpu_thread);
+  EXPECT_FALSE(settings.cpu_thread);
   EXPECT_FALSE(settings.efb_access_enable);
   EXPECT_TRUE(settings.immediate_xfb_enable);
+
+  settings.cpu_thread = true;
+  Rollback::ApplySessionEmulationSettings(&settings);
+  EXPECT_TRUE(settings.cpu_thread);
 }
 
 // A replay only plays back like its session when playback runs with the session's values.
@@ -35,9 +39,10 @@ TEST(SessionSettings, CurrentRunGetsTheSessionValues)
   Config::SetCurrent(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES, true);
   Config::SetCurrent(Config::GFX_HACK_IMMEDIATE_XFB, false);
 
-  Rollback::ApplySessionEmulationSettingsToCurrentRun();
+  Rollback::ApplySessionEmulationSettingsToCurrentRun(true);
 
   NetPlay::NetSettings session;
+  session.cpu_thread = true;
   Rollback::ApplySessionEmulationSettings(&session);
   EXPECT_EQ(Config::Get(Config::MAIN_CPU_THREAD), session.cpu_thread);
   EXPECT_EQ(Config::Get(Config::GFX_HACK_EFB_ACCESS_ENABLE), session.efb_access_enable);
@@ -50,5 +55,8 @@ TEST(SessionSettings, CurrentRunGetsTheSessionValues)
   EXPECT_EQ(Config::Get(Config::GFX_HACK_EFB_EMULATE_FORMAT_CHANGES),
             session.efb_emulate_format_changes);
   EXPECT_EQ(Config::Get(Config::GFX_HACK_IMMEDIATE_XFB), session.immediate_xfb_enable);
+
+  Rollback::ApplySessionEmulationSettingsToCurrentRun(false);
+  EXPECT_FALSE(Config::Get(Config::MAIN_CPU_THREAD));
   Config::Shutdown();
 }

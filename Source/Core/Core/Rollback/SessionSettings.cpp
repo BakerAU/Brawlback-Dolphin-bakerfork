@@ -11,7 +11,9 @@ namespace Rollback
 {
 void ApplySessionEmulationSettings(NetPlay::NetSettings* settings)
 {
-  settings->cpu_thread = true;
+  // NetPlayServer resolves CPUThread through Dolphin's normal global and per-game config layers
+  // before this function runs. Preserve that host-selected value so compatibility entries such as
+  // F-Zero GX's single-core requirement are synchronized through the normal NetPlay settings.
   settings->efb_access_enable = false;
   settings->bbox_enable = false;
   settings->perf_queries_enable = false;
@@ -23,9 +25,10 @@ void ApplySessionEmulationSettings(NetPlay::NetSettings* settings)
   settings->immediate_xfb_enable = true;
 }
 
-void ApplySessionEmulationSettingsToCurrentRun()
+void ApplySessionEmulationSettingsToCurrentRun(bool cpu_thread)
 {
   NetPlay::NetSettings settings;
+  settings.cpu_thread = cpu_thread;
   ApplySessionEmulationSettings(&settings);
 
   // The same config values the NetPlay config layer sets from these fields.
