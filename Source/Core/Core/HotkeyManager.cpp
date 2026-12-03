@@ -277,11 +277,37 @@ void LoadConfig()
 {
   s_config.LoadConfig();
 
+  auto* hotkey_manager = static_cast<HotkeyManager*>(s_config.GetController(0));
+
+  // Restore defaults when Hotkeys.ini contains a device but no bindings.
+  bool has_binding = false;
+  for (int id = 0; id < NUM_HOTKEYS; ++id)
+  {
+    const int group = hotkey_manager->FindGroupByID(id);
+    const auto* control = hotkey_manager->GetHotkeyGroup(static_cast<HotkeyGroup>(group))
+                              ->controls[hotkey_manager->GetIndexForGroup(group, id)]
+                              .get();
+    if (!control->control_ref->GetExpression().empty())
+    {
+      has_binding = true;
+      break;
+    }
+  }
+
+  if (!has_binding)
+  {
+    const std::string configured_device = hotkey_manager->GetDefaultDevice().ToString();
+    hotkey_manager->LoadDefaults(g_controller_interface);
+    if (!configured_device.empty())
+      hotkey_manager->SetDefaultDevice(configured_device);
+    hotkey_manager->UpdateReferences(g_controller_interface);
+    return;
+  }
+
   // A Hotkeys.ini with mappings but no Device entry is valid legacy Dolphin configuration.
   // InputConfig preserves those mappings, but without a default device none of their expressions
   // can resolve. Use ControllerInterface's normal default device, just as LoadDefaults does for a
   // newly created Hotkeys.ini.
-  auto* hotkey_manager = static_cast<HotkeyManager*>(s_config.GetController(0));
   if (hotkey_manager->GetDefaultDevice().ToString().empty())
   {
     const std::string& default_device = g_controller_interface.GetDefaultDeviceString();
