@@ -2,19 +2,10 @@
 
 #include "gekko_types.h"
 
-#include <iostream>
 #include <vector>
 
 namespace Gekko {
     struct Compression {
-
-        static void PrintArray(const uint8_t* data, u32 length) {
-            for (u32 i = 0; i < length; i++) {
-                std::cout << +data[i] << ' ';
-            }
-            std::cout << std::endl;
-            std::cout << "_______________\n";
-        }
 
         static std::vector<uint8_t> RLEEncode(const uint8_t* data, u32 length) {
             std::vector<uint8_t> result;
@@ -42,7 +33,7 @@ namespace Gekko {
             u8 count = 0;
             u8 value = 0;
 
-            while (idx < length) {
+            while (idx + 1 < length) {
                 count = data[idx];
                 value = data[idx + 1];
 
@@ -53,6 +44,22 @@ namespace Gekko {
                 idx += 2;
             }
 
+            return result;
+        }
+
+        static std::vector<uint8_t> DeltaEncode(const uint8_t* data, u32 length, u32 stride) {
+            std::vector<uint8_t> result(length);
+            for (u32 i = 0; i < length; i++) {
+                result[i] = i < stride ? data[i] : (uint8_t)(data[i] ^ data[i - stride]);
+            }
+            return result;
+        }
+
+        static std::vector<uint8_t> DeltaDecode(const uint8_t* data, u32 length, u32 stride) {
+            std::vector<uint8_t> result(length);
+            for (u32 i = 0; i < length; i++) {
+                result[i] = i < stride ? data[i] : (uint8_t)(data[i] ^ result[i - stride]);
+            }
             return result;
         }
 

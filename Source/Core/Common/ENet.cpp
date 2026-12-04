@@ -39,6 +39,7 @@ std::deque<RollbackDatagram> s_rollback_datagrams;
 RollbackDatagramStats s_rollback_stats;
 
 bool s_rendezvous_active = false;
+ENetAddress s_rendezvous_server{};
 std::string s_rendezvous_match_id;
 std::string s_rendezvous_player_id;
 std::optional<RendezvousManifest> s_rendezvous_manifest;
@@ -147,6 +148,17 @@ bool InterceptRendezvousDatagram(ENetHost* host, ENetEvent* event)
     return false;
   }
 
+  {
+    std::lock_guard lk(s_rollback_mutex);
+    if (host->receivedAddress.host != s_rendezvous_server.host ||
+        host->receivedAddress.port != s_rendezvous_server.port)
+    {
+      WARN_LOG_FMT(NETPLAY, "Ignoring rendezvous manifest from an address other than the server");
+      event->type = static_cast<ENetEventType>(SKIPPABLE_EVENT);
+      return true;
+    }
+  }
+
   RendezvousManifest manifest;
   manifest.match_id = match_id;
   for (const picojson::value& entry : players_it->second.get<picojson::array>())
@@ -164,9 +176,13 @@ bool InterceptRendezvousDatagram(ENetHost* host, ENetEvent* event)
       return false;
     }
 
+    const double seat_value = seat->second.get<double>();
+    if (!(seat_value >= 0.0 && seat_value <= 255.0))
+      return false;
+
     RendezvousPlayer parsed;
     parsed.player_id = id->second.get<std::string>();
-    parsed.seat = static_cast<int>(seat->second.get<double>());
+    parsed.seat = static_cast<int>(seat_value);
     if (!ParseHostPort(endpoint->second.get<std::string>(), &parsed.endpoint))
       return false;
     manifest.players.emplace_back(std::move(parsed));
@@ -240,6 +256,7 @@ RunRendezvous(const std::string& server, const std::string& match_id, const std:
       return std::nullopt;
     }
     s_rendezvous_active = true;
+    s_rendezvous_server = server_address;
     s_rendezvous_match_id = match_id;
     s_rendezvous_player_id = player_id;
     s_rendezvous_manifest.reset();

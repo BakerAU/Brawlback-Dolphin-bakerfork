@@ -38,10 +38,12 @@ namespace Gekko {
 
 		void AddInput(Frame frame, u8* input);
 
+		void OverwriteInput(Frame frame, u8* input);
+
 		void SetDelay(u8 delay);
 
 		u8 GetDelay();
-
+		
 		void SetInputPredictionWindow(u8 input_window);
 
 		Frame GetIncorrectPredictionFrame();
@@ -51,6 +53,8 @@ namespace Gekko {
 		void SetRunaheadMode(bool running_ahead);
 
 		Frame GetLastReceivedFrame();
+
+        void SetLastReceivedFrame(Frame frame);
 
         void ClearIncorrectFrames(Frame clear_limit);
 

@@ -1322,6 +1322,14 @@ bool HandleRamDiagnosticDatagram(const Common::ENet::RollbackDatagram& datagram)
   // Always consume our private packet type so GekkoNet never tries to parse it as protocol data.
   if (payload.size() < 12 || payload[4] != RAM_DIAGNOSTIC_VERSION)
     return true;
+  // These packets can enable expensive verification and pause emulation, so only accept them from
+  // the peers this session was configured with.
+  const bool from_known_peer = std::ranges::any_of(
+      g_manager.remote_endpoints, [&datagram](const ENetAddress& endpoint) {
+        return endpoint.host == datagram.address.host && endpoint.port == datagram.address.port;
+      });
+  if (!from_known_peer)
+    return true;
   const u8 modes = payload[7];
   const u8 type = payload[5];
   const int remote_player = payload[6];
@@ -2281,6 +2289,12 @@ bool ReadNetplayReplay(const std::string& path, ParsedNetplayReplay* replay)
     replay->brawl_controller_profiles = std::move(*parsed_profiles);
   }
 
+  // The header's frame count is untrusted. Only reserve what the rest of the file can hold.
+  const u64 bytes_per_record = sizeof(s32) + static_cast<u64>(header.bytes_per_frame);
+  const u64 position = file.Tell();
+  const u64 remaining = file.GetSize() > position ? file.GetSize() - position : 0;
+  if (header.frame_count > remaining / bytes_per_record)
+    return false;
   replay->frames.reserve(static_cast<std::size_t>(header.frame_count));
   for (u64 i = 0; i < header.frame_count; ++i)
   {
@@ -2623,7 +2637,8 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
   GekkoConfig config{};
   config.num_players = static_cast<unsigned char>(players);
   config.max_spectators = 0;
-  config.input_prediction_window = static_cast<unsigned char>(clamped_prediction);
+  // The session starts with its active prediction window at this maximum.
+  config.max_input_prediction_window = static_cast<unsigned char>(clamped_prediction);
   config.spectator_delay = 0;
   config.input_size = static_cast<unsigned int>(sizeof(WireInput));
   config.state_size = 0;  // State is maintained internally in Dolphin's SnapshotRing
@@ -2640,9 +2655,9 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
   // harness's RollbackFrames value means the number of frames actually re-executed.
   config.check_distance =
       options.native_stress ? static_cast<unsigned int>(clamped_rollback_window + 1) : 10;
-  config.stress_interval = std::max(1u, options.stress_interval);
 
   gekko_start(g_manager.session, &config);
+  gekko_set_stress_interval(g_manager.session, std::max(1u, options.stress_interval));
 
   GekkoNetAdapter* adapter = nullptr;
   if (replay_playback || options.native_stress)

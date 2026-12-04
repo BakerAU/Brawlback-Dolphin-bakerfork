@@ -1748,12 +1748,6 @@ struct SaveSyncInfo
   std::optional<DiscIO::Riivolution::SavegameRedirect> redirected_save;
 };
 
-static bool IsReadableWiiSave(const WiiSave::StoragePointer& save)
-{
-  return save && save->ReadHeader().has_value() && save->ReadBkHeader().has_value() &&
-         save->ReadFiles().has_value();
-}
-
 static std::vector<u64> GetBundledWiiSaveTitles(IOS::HLE::FS::FileSystem* fs)
 {
   std::vector<u64> titles;
@@ -2065,23 +2059,10 @@ std::optional<SaveSyncInfo> NetPlayServer::CollectSaveSyncInfo()
     sync_info.configured_fs = IOS::HLE::FS::MakeFileSystem(IOS::HLE::FS::Location::Configured);
     sync_info.bundled_fs = std::make_unique<IOS::HLE::FS::HostFileSystem>(
         File::GetSysDirectory() + NETPLAY_SAVE_DIR);
+    // Managed guests apply the same selection to check what this host sends them.
     const auto select_save = [&](u64 title) {
-      auto configured_save = WiiSave::MakeNandStorage(sync_info.configured_fs.get(), title);
-      if (IsReadableWiiSave(configured_save))
-        return configured_save;
-
-      auto bundled_save = WiiSave::MakeNandStorage(sync_info.bundled_fs.get(), title);
-      if (IsReadableWiiSave(bundled_save))
-      {
-        INFO_LOG_FMT(NETPLAY,
-                     "Using bundled deterministic Wii save for title {:016x} because the "
-                     "configured save is absent or invalid.",
-                     title);
-        return bundled_save;
-      }
-
-      INFO_LOG_FMT(NETPLAY, "Skipping Wii save of title {:016x}.", title);
-      return WiiSave::StoragePointer{};
+      return SelectNetPlayWiiSave(sync_info.configured_fs.get(), sync_info.bundled_fs.get(),
+                                  title);
     };
 
     // A launcher ELF/DOL does not identify the Wii title it will eventually boot. Synchronizing no

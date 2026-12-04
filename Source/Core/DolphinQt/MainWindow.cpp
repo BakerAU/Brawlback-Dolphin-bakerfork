@@ -3275,6 +3275,7 @@ bool MainWindow::NetPlayJoin()
     managed_config->player_id = m_managed_session->player_id;
     managed_config->rendezvous_token = m_managed_session->rendezvous_token;
     managed_config->session_fingerprint = m_managed_session->session_fingerprint;
+    managed_config->gecko_codes_path = m_managed_session->gecko_codes_path;
     managed_config->seat = m_managed_session->seat;
     managed_config->player_count = m_managed_session->player_count;
     managed_config->coordinator = m_managed_session->seat == 1;
@@ -3682,9 +3683,20 @@ void MainWindow::OnStopRecording()
           m_managed_session->replay_output_path + DIR_SEP "Netplay" DIR_SEP;
       if (File::CreateFullPath(directory))
       {
-        const std::string players = Config::Get(Config::MAIN_NETPLAY_REPLAY_PLAYERS);
-        const std::string replay_path = directory + m_managed_session->match_id + "-p" +
-                                        std::to_string(m_managed_session->seat) +
+        // The match id and display names come from the server and other players. Keep them
+        // inside the replay folder: no separators, drive colons or other reserved characters.
+        const auto file_name_part = [](std::string value) {
+          for (char& c : value)
+          {
+            if (static_cast<unsigned char>(c) < 0x20 || std::string_view("/\\:*?\"<>|").contains(c))
+              c = '_';
+          }
+          return value;
+        };
+        const std::string players =
+            file_name_part(Config::Get(Config::MAIN_NETPLAY_REPLAY_PLAYERS));
+        const std::string replay_path = directory + file_name_part(m_managed_session->match_id) +
+                                        "-p" + std::to_string(m_managed_session->seat) +
                                         (players.empty() ? "" : " " + players) + ".npr";
         saved = Rollback::SaveNetplayReplay(replay_path);
         if (saved)

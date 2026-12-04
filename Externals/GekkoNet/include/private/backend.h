@@ -73,7 +73,7 @@ namespace Gekko {
 
 		u8 sync_num;
 
-		u16 session_magic;
+		u32 session_magic;
 
 		NetStats stats;
 
@@ -84,6 +84,40 @@ namespace Gekko {
 		InputCache input_cache;
 
 		u64 last_input_send_time = 0;
+
+		u8 disconnect_msgs_left = 0;
+
+		u64 last_disconnect_msg_time = 0;
+
+        // Late spectators load this state before the host starts sending inputs.
+        bool requires_spectator_state = false;
+
+        bool spectator_state_configured = false;
+
+        bool spectator_state_acked = true;
+
+        Frame spectator_state_frame = GameInput::NULL_FRAME;
+
+        std::vector<u8> spectator_state;
+
+        u64 last_spectator_state_send_time = 0;
+
+		// the disconnect frames this peer last claimed per disconnected player.
+		std::map<Handle, Frame> peer_claims;
+
+		// the disconnect frames we last claimed towards this peer.
+		std::map<Handle, Frame> peer_claims_sent;
+
+		// the session wide agreed frame after which this players inputs are voided.
+		Frame disconnect_frame = INT32_MAX;
+
+		// the disconnect frame the inputs fed to the session are currently based on.
+		Frame applied_disconnect_frame = INT32_MAX;
+
+		// timestamps driving the claim exchange for this disconnected player.
+		u64 last_claim_sent_time = 0;
+
+		u64 last_claim_raise_time = 0;
 
 		AdvantageHistory adv_history;
 
@@ -97,7 +131,12 @@ namespace Gekko {
 	public:
 		MessageSystem();
 
-        void Init(u8 num_players, u32 input_size);
+		void Init(
+            u8 num_players,
+            u32 input_size,
+            u32 state_size = 0,
+            bool accept_spectator_state = false
+        );
 
 		void AddInput(Frame input_frame, Handle player, u8 input[], bool remote = false);
 
@@ -113,6 +152,14 @@ namespace Gekko {
 
 		bool CheckStatusActors();
 
+        bool DisconnectActor(Handle handle);
+
+        void ReclaimDisconnectedSpectators();
+
+		void SetDisconnectTimeout(u32 timeout);
+
+		Frame GetDisconnectHoldFrame();
+
         void SendSessionHealth(Frame frame, u32 checksum);
 
         void SendNetworkHealth();
@@ -120,6 +167,12 @@ namespace Gekko {
         Frame GetLastAddedInputFrom(Handle player);
 
         std::deque<std::unique_ptr<u8[]>>& GetNetPlayerQueue(Handle player);
+
+        Frame GetOldestSpectatorInput();
+
+        void SetSpectatorState(Handle spectator, Frame frame, const u8* state, u32 state_size);
+
+        bool TakeSpectatorState(Frame& frame, std::vector<u8>& state);
 
 	public:
 		std::vector<std::unique_ptr<Player>> locals;
@@ -150,9 +203,15 @@ namespace Gekko {
 	private:
 		void SendSyncRequest(NetAddress* addr);
 
-		void SendSyncResponse(NetAddress* addr, u16 magic);
+		void SendSyncResponse(NetAddress* addr, u32 magic);
+
+		void SendDisconnect(NetAddress* addr, u32 magic);
+
+		void SendPendingDisconnects();
 
 		void SendInputsToPeer(Player* peer, GekkoNetAdapter* host, bool spectator);
+
+        void SendPendingSpectatorStates(GekkoNetAdapter* host);
 
 		std::vector<Handle> GetRemoteHandlesForAddress(NetAddress* addr);
 
@@ -161,6 +220,12 @@ namespace Gekko {
 		Frame GetMinLastAckedFrame(bool spectator = false);
 
 		void HandleTooFarBehindActors(bool spectator = false);
+
+		void MarkActorDisconnected(Player* actor, const char* reason);
+
+		void SendPendingClaims();
+
+		void HandleUnrecoverableGap();
 
 		u64 TimeSinceEpoch();
 
@@ -182,13 +247,31 @@ namespace Gekko {
 
         void OnNetworkHealth(NetAddress& addr, NetPacket& pkt);
 
+        void OnSpectatorState(NetAddress& addr, NetPacket& pkt);
+
+        void OnSpectatorStateAck(NetAddress& addr, NetPacket& pkt);
+
+        void OnDisconnect(NetAddress& addr, NetPacket& pkt);
+
+        void OnDisconnectClaim(NetAddress& addr, NetPacket& pkt);
+
 	private:
 		const u32 MAX_INPUT_QUEUE_SIZE = 128;
+        const u32 MAX_SPECTATOR_INPUT_QUEUE_SIZE = 600;
 	    const u32 NUM_TO_SYNC = 4;
+		const u8 NUM_DISCONNECT_MSGS = 5;
+
+        const u32 SPECTATOR_STATE_CHUNK_SIZE = 900;
 
 		u32 _input_size;
 
-		u16 _session_magic;
+        u32 _state_size;
+
+        bool _accept_spectator_state;
+
+		u32 _session_magic;
+
+		u64 _disconnect_timeout;
 
         u8  _num_players;
 
@@ -197,6 +280,26 @@ namespace Gekko {
 
         // input queue for spectator inputs
         NetInputQueue _net_spectator_queue;
+
+        struct IncomingSpectatorState {
+            bool active = false;
+            bool ready = false;
+            bool taken = false;
+            Frame frame = GameInput::NULL_FRAME;
+            u32 total_size = 0;
+            u32 received_chunks = 0;
+            std::vector<u8> state;
+            std::vector<bool> chunks;
+        } _incoming_spectator_state;
+
+        struct PendingDisconnect {
+            NetAddress address;
+            u32 session_magic = 0;
+            u8 messages_left = 0;
+            u64 last_message_time = 0;
+        };
+
+        std::vector<std::unique_ptr<PendingDisconnect>> _pending_disconnects;
 
 		std::queue<std::unique_ptr<NetData>> _pending_output;
 

@@ -17,6 +17,8 @@ namespace Gekko {
 
 		void AddRemoteInput(Handle player, u8* input, Frame frame);
 
+		void OverwriteInput(Handle player, u8* input, Frame frame);
+
 		void IncrementFrame();
 
 		bool GetCurrentInputs(std::unique_ptr<u8[]>& inputs, Frame& frame);
@@ -28,7 +30,7 @@ namespace Gekko {
 		bool GetLocalInput(Handle player, std::unique_ptr<u8[]>& input, Frame frame);
 
 		void SetLocalDelay(Handle player, u8 delay);
-
+		
 		u8 GetLocalDelay(Handle player);
 
 		void SetInputPredictionWindow(Handle player, u8 input_window);
@@ -42,6 +44,8 @@ namespace Gekko {
 		Frame GetMinReceivedFrame();
 
         Frame GetLastReceivedFrom(Handle player);
+
+        void SetLastReceivedFrame(Frame frame);
 
         void ClearIncorrectFramesUpTo(Frame clear_limit);
 

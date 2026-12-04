@@ -1,11 +1,18 @@
-#include "session.h"
+#include "session/spectator_session.h"
 
+#include <algorithm>
+#include <cstring>
+
+#include "log.h"
 
 Gekko::SpectatorSession::SpectatorSession()
 {
 	_host = nullptr;
 	_started = false;
     _delay_spectator = false;
+    _spectator_state_pending = false;
+    _spectator_state_frame = GameInput::NULL_FRAME;
+    _checksum_pending = false;
     _last_saved_frame = GameInput::NULL_FRAME - 1;
     _config = GekkoConfig();
 }
@@ -19,23 +26,21 @@ void Gekko::SpectatorSession::Init(GekkoConfig* config)
     // get given configs
     std::memcpy(&_config, config, sizeof(GekkoConfig));
 
-    // setup input buffer for the players (add size for spectator delay)
-    u32 buffer_size = InputBuffer::DEFAULT_BUFF_SIZE + _config.spectator_delay;
-    _sync.Init(_config.num_players, _config.input_size, buffer_size);
+    // setup input buffer for the players (room for the spectator delay and for falling behind)
+    _sync.Init(_config.num_players, _config.input_size, InputBufferSize());
 
     // setup message system.
-    _msg.Init(_config.num_players, _config.input_size);
+    _msg.Init(_config.num_players, _config.input_size, _config.state_size, true);
 
     // setup game event system
     _game_events.Init(_config.input_size * _config.num_players);
 
+    _checksum_state.state = std::make_unique<u8[]>(_config.state_size);
+    _checksum_state.state_len = _config.state_size;
+    _checksum_pending = false;
+
     // start paused so the buffer fills before playback begins
     _delay_spectator = (_config.spectator_delay > 0);
-}
-
-void Gekko::SpectatorSession::SetLocalDelay(i32 player, u8 delay)
-{
-    // no-op: spectators don't have local players
 }
 
 void Gekko::SpectatorSession::SetNetAdapter(GekkoNetAdapter* adapter)
@@ -50,14 +55,17 @@ i32 Gekko::SpectatorSession::AddActor(GekkoPlayerType type, GekkoNetAddress* add
 
     // only accept a single remote player (the host)
     if (type != GekkoRemotePlayer) {
+        Log(GekkoLogWarning, "a spectator session only accepts a remote player");
         return ERR;
     }
 
     if (addr == nullptr) {
+        Log(GekkoLogWarning, "cannot add a remote player without an address");
         return ERR;
     }
 
     if (!_msg.remotes.empty()) {
+        Log(GekkoLogWarning, "a spectator session only accepts a single remote player");
         return ERR;
     }
 
@@ -69,9 +77,25 @@ i32 Gekko::SpectatorSession::AddActor(GekkoPlayerType type, GekkoNetAddress* add
     return new_handle;
 }
 
-void Gekko::SpectatorSession::AddLocalInput(i32 player, void* input)
+bool Gekko::SpectatorSession::DisconnectActor(i32 actor)
 {
-    // no-op: spectators don't add local input
+    // disconnecting the host stops the spectating session.
+    if (!_msg.DisconnectActor(actor)) {
+        return false;
+    }
+
+    // flush right away so the disconnect gets sent even
+    // when the session isnt updated after this call.
+    if (_host) {
+        _msg.SendPendingOutput(_host);
+    }
+
+    return true;
+}
+
+void Gekko::SpectatorSession::SetDisconnectTimeout(u32 timeout)
+{
+    _msg.SetDisconnectTimeout(timeout);
 }
 
 GekkoGameEvent** Gekko::SpectatorSession::UpdateSession(i32* count)
@@ -90,6 +114,18 @@ GekkoGameEvent** Gekko::SpectatorSession::UpdateSession(i32* count)
         // reset the game event buffer before doing anything else
         _game_events.Reset();
 
+        if (_spectator_state_pending) {
+            _game_events.AddStateLoadEvent(
+                _spectator_state_frame,
+                _spectator_state.data(),
+                (u32)_spectator_state.size()
+            );
+            _spectator_state_pending = false;
+        }
+
+        // store the frames that went by for the replay
+        UpdateRecording();
+
         // spectator session buffer
         if (ShouldDelaySpectator()) {
             *count = _game_events.Count();
@@ -98,6 +134,11 @@ GekkoGameEvent** Gekko::SpectatorSession::UpdateSession(i32* count)
 
         // then advance the session
         if (_game_events.AddAdvanceEvent(_sync, false)) {
+            const Frame frame = _sync.GetCurrentFrame();
+            if (_replay.WantsChecksum(frame)) {
+                _game_events.AddStateSaveEvent(frame, &_checksum_state);
+                _checksum_pending = true;
+            }
             _sync.IncrementFrame();
         }
     }
@@ -106,15 +147,25 @@ GekkoGameEvent** Gekko::SpectatorSession::UpdateSession(i32* count)
     return _game_events.Data();
 }
 
+u32 Gekko::SpectatorSession::InputBufferSize() const
+{
+    return InputBuffer::DEFAULT_BUFF_SIZE + _config.spectator_delay + CATCH_UP_FRAMES;
+}
+
+i32 Gekko::SpectatorSession::SpectatorBufferedFrames()
+{
+    const Frame received = _sync.GetMinReceivedFrame();
+    if (received == GameInput::NULL_FRAME) {
+        return 0;
+    }
+
+    return std::max(0, (i32)(received - _sync.GetCurrentFrame() + 1));
+}
+
 GekkoSessionEvent** Gekko::SpectatorSession::Events(i32* count)
 {
     *count = (i32)_msg.session_events.GetRecentEvents().size();
     return _msg.session_events.GetRecentEvents().data();
-}
-
-f32 Gekko::SpectatorSession::FramesAhead()
-{
-    return 0.f;
 }
 
 void Gekko::SpectatorSession::NetworkStats(i32 player, GekkoNetworkStats* stats)
@@ -137,6 +188,71 @@ void Gekko::SpectatorSession::NetworkPoll()
     Poll();
 }
 
+bool Gekko::SpectatorSession::StartRecording(bool save_initial_state, bool disable_compression)
+{
+    return _replay.StartRecording(_config, _sync.GetCurrentFrame(), save_initial_state, disable_compression);
+}
+
+const u8* Gekko::SpectatorSession::StopRecording(u32& length)
+{
+    FlushRecording();
+
+    return _replay.StopRecording(length);
+}
+
+const u8* Gekko::SpectatorSession::PeekRecording(u32& length)
+{
+    FlushRecording();
+
+    return _replay.PeekRecording(length);
+}
+
+void Gekko::SpectatorSession::FlushRecording()
+{
+    // the game handled the events of the last update by now, keep what they confirmed.
+    if (_replay.IsRecording() && !_replay.NeedsState()) {
+        _replay.RecordInputs(_sync);
+        RecordPendingChecksum();
+    }
+}
+
+bool Gekko::SpectatorSession::RecordChecksums(u32 interval)
+{
+    return _replay.SetChecksumInterval(interval);
+}
+
+bool Gekko::SpectatorSession::SetReplayUserData(const u8* data, u32 length)
+{
+    return _replay.SetUserData(data, length);
+}
+
+void Gekko::SpectatorSession::RecordPendingChecksum()
+{
+    if (!_checksum_pending) {
+        return;
+    }
+
+    _checksum_pending = false;
+
+    _replay.RecordChecksum(_checksum_state.frame, _checksum_state.checksum);
+}
+
+void Gekko::SpectatorSession::UpdateRecording()
+{
+    if (!_replay.IsRecording()) {
+        return;
+    }
+
+    if (_replay.NeedsState()) {
+        _game_events.AddStateSaveEvent(_sync.GetCurrentFrame() - 1, _replay.PendingState());
+    }
+
+    _replay.RecordInputs(_sync);
+
+    // spectators only play confirmed inputs, so the frame saved last update is final.
+    RecordPendingChecksum();
+}
+
 void Gekko::SpectatorSession::Poll()
 {
 	// return if no host is defined.
@@ -150,6 +266,23 @@ void Gekko::SpectatorSession::Poll()
 
     // process the data we received
     _msg.HandleData(_host, data, length);
+
+    _msg.CheckStatusActors();
+
+    Frame state_frame = GameInput::NULL_FRAME;
+    std::vector<u8> state;
+    if (_msg.TakeSpectatorState(state_frame, state)) {
+        // The snapshot contains the state after this frame, so playback starts
+        // with the next input frame.
+        _sync.Init(_config.num_players, _config.input_size, InputBufferSize());
+        _sync.SetCurrentFrame(state_frame + 1);
+        _sync.SetLastReceivedFrame(state_frame);
+
+        _spectator_state_frame = state_frame;
+        _spectator_state = std::move(state);
+        _spectator_state_pending = true;
+        _delay_spectator = (_config.spectator_delay > 0);
+    }
 
 	// handle received inputs
 	HandleReceivedInputs();
@@ -170,6 +303,7 @@ bool Gekko::SpectatorSession::AllActorsValid()
 
 		// if none returned that the session is ready!
         _msg.session_events.AddSessionStartedEvent();
+        Log(GekkoLogInfo, "session started");
         if (_config.spectator_delay > 0) {
             _msg.session_events.AddSpectatorPausedEvent();
         }
