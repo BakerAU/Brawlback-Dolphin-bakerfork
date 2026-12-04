@@ -139,6 +139,7 @@ bool StartNetplayReplaySession(bool disable_project_plus_music);
 std::string GetNetplayReplayGameID();
 int GetNetplayReplayPlayerCount();
 std::vector<ControllerType> GetNetplayReplayControllerTypes();
+bool GetNetplayReplayCPUThread();
 u64 GetNetplayReplayInitialRTC();
 std::vector<u8> GetNetplayReplaySysconf();
 std::vector<BrawlControllerProfile> GetNetplayReplayBrawlControllerProfiles();

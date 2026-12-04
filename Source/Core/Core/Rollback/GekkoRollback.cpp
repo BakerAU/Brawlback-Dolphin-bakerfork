@@ -147,14 +147,16 @@ constexpr u32 BRAWL_FRAME_HOOK_ADDR = 0x80017504;
 constexpr u32 BRAWL_EXPECTED_OPCODE = 0x90170100;  // stw r0, 0x100(r23)
 constexpr std::array<u8, 4> RAM_DIAGNOSTIC_MAGIC{'R', 'M', 'D', 'G'};
 constexpr std::array<char, 8> NETPLAY_REPLAY_MAGIC{'B', 'B', 'N', 'P', 'R', '\0', '\r', '\n'};
-constexpr u32 NETPLAY_REPLAY_VERSION = 4;
+constexpr u32 NETPLAY_REPLAY_VERSION = 5;
 constexpr u32 NETPLAY_REPLAY_MIN_SUPPORTED_VERSION = 2;
 constexpr u8 NETPLAY_REPLAY_HAS_MEM1_PAGE_HASHES = 1;
 constexpr u8 NETPLAY_REPLAY_HAS_SYSCONF = 2;
 constexpr u8 NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES = 4;
+constexpr u8 NETPLAY_REPLAY_CPU_THREAD = 8;
 constexpr u8 NETPLAY_REPLAY_KNOWN_FLAGS = NETPLAY_REPLAY_HAS_MEM1_PAGE_HASHES |
                                           NETPLAY_REPLAY_HAS_SYSCONF |
-                                          NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES;
+                                          NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES |
+                                          NETPLAY_REPLAY_CPU_THREAD;
 constexpr u8 NETPLAY_REPLAY_MEM1_PAGE_SHIFT = 12;
 constexpr std::size_t NETPLAY_REPLAY_MEM1_PAGE_SIZE = std::size_t{1}
                                                       << NETPLAY_REPLAY_MEM1_PAGE_SHIFT;
@@ -649,6 +651,9 @@ struct GekkoManager
   std::atomic<double> netplay_replay_frame_rate{0.0};
   std::vector<std::pair<s32, WireInput>> replay_local_inputs;
   std::vector<ControllerType> netplay_replay_controller_types;
+  // Versions 2-4 always ran dual core because the rollback session profile forced it. Version 5
+  // records the host's synchronized per-game choice so replay playback uses the same timing.
+  bool netplay_replay_cpu_thread = true;
   std::vector<std::pair<s32, std::vector<u8>>> replay_expected_inputs;
   bool replay_input_mismatch_reported = false;
   bool replay_input_environment_active = false;
@@ -2114,6 +2119,7 @@ bool BeginNetplayReplayRecording(const std::string& game_key)
   g_manager.netplay_replay_brawl_controller_profiles = g_manager.brawl_controller_profiles;
   g_manager.netplay_replay_controller_types.assign(
       g_manager.controller_types.begin(), g_manager.controller_types.begin() + g_manager.players);
+  g_manager.netplay_replay_cpu_thread = Config::Get(Config::MAIN_CPU_THREAD);
   g_manager.netplay_replay_recording = true;
   return true;
 }
@@ -2168,6 +2174,8 @@ bool SaveNetplayReplay(const std::string& path)
   {
     header.reserved[0] |= NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES;
   }
+  if (g_manager.netplay_replay_cpu_thread)
+    header.reserved[0] |= NETPLAY_REPLAY_CPU_THREAD;
 
   if (!file.WriteArray(&header, 1))
     return false;
@@ -2232,6 +2240,7 @@ bool ReadNetplayReplay(const std::string& path, ParsedNetplayReplay* replay)
       header.bytes_per_frame !=
           header.players * (header.version >= 4 ? sizeof(WireInput) : sizeof(WirePad)) ||
       header.frame_count > 10'000'000 || (header.reserved[0] & ~NETPLAY_REPLAY_KNOWN_FLAGS) != 0 ||
+      (header.version < 5 && (header.reserved[0] & NETPLAY_REPLAY_CPU_THREAD) != 0) ||
       (header.version < 3 &&
        (header.reserved[0] & NETPLAY_REPLAY_HAS_BRAWL_CONTROLLER_PROFILES) != 0))
   {
@@ -2363,6 +2372,8 @@ bool InstallNetplayReplay(ParsedNetplayReplay replay)
   g_manager.netplay_replay_initial_mem1_page_hashes = std::move(replay.initial_mem1_page_hashes);
   g_manager.netplay_replay_sysconf = std::move(replay.sysconf);
   g_manager.netplay_replay_brawl_controller_profiles = std::move(replay.brawl_controller_profiles);
+  g_manager.netplay_replay_cpu_thread =
+      header.version < 5 || (header.reserved[0] & NETPLAY_REPLAY_CPU_THREAD) != 0;
   g_manager.netplay_replay_controller_types.clear();
   if (!g_manager.netplay_replay_playback_frames.empty())
   {
@@ -2381,9 +2392,10 @@ bool InstallNetplayReplay(ParsedNetplayReplay replay)
   g_manager.vi_boundary_pending.store(false, std::memory_order_relaxed);
   g_manager.precise_vi_tail.store(false, std::memory_order_relaxed);
   g_manager.precise_vi_guard_requested.store(false, std::memory_order_relaxed);
-  NOTICE_LOG_FMT(CORE, "Loaded Netplay Replay with {} frames, {} players, boundary={}",
+  NOTICE_LOG_FMT(CORE, "Loaded Netplay Replay with {} frames, {} players, boundary={}, dual_core={}",
                  header.frame_count, header.players,
-                 FrameBoundaryName(g_manager.netplay_replay_boundary));
+                 FrameBoundaryName(g_manager.netplay_replay_boundary),
+                 g_manager.netplay_replay_cpu_thread);
   return true;
 }
 }  // namespace
@@ -2416,6 +2428,12 @@ std::vector<ControllerType> GetNetplayReplayControllerTypes()
 {
   std::lock_guard lk(g_manager.mutex);
   return g_manager.netplay_replay_controller_types;
+}
+
+bool GetNetplayReplayCPUThread()
+{
+  std::lock_guard lk(g_manager.mutex);
+  return g_manager.netplay_replay_cpu_thread;
 }
 
 u64 GetNetplayReplayInitialRTC()
@@ -2471,6 +2489,7 @@ void StopNetplayReplay()
   g_manager.netplay_replay_initial_mem1_page_hashes.clear();
   g_manager.netplay_replay_sysconf.clear();
   g_manager.netplay_replay_brawl_controller_profiles.clear();
+  g_manager.netplay_replay_cpu_thread = true;
   g_manager.netplay_replay_controller_types.clear();
   g_manager.netplay_replay_game_id.clear();
   g_manager.netplay_replay_game_key.clear();

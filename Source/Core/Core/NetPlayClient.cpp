@@ -2017,17 +2017,14 @@ bool NetPlayClient::AcceptManagedCodeLines(bool gecko,
 
   bool& accepted = gecko ? m_managed_gecko_codes_accepted : m_managed_ar_codes_accepted;
   accepted = false;
-  if (!lines.empty())
+  const auto expected = GetExpectedManagedCodeLines(gecko);
+  if (!expected || *expected != lines)
   {
-    const auto expected = GetExpectedManagedCodeLines(gecko);
-    if (!expected || *expected != lines)
-    {
-      ERROR_LOG_FMT(NETPLAY,
-                    "Managed match: rejected {} {} code line(s) from the host because they do not "
-                    "match this client's codes",
-                    lines.size(), gecko ? "Gecko" : "AR");
-      return false;
-    }
+    ERROR_LOG_FMT(NETPLAY,
+                  "Managed match: rejected {} {} code line(s) from the host because they do not "
+                  "match this client's codes",
+                  lines.size(), gecko ? "Gecko" : "AR");
+    return false;
   }
   accepted = true;
   return true;
@@ -2049,9 +2046,9 @@ void NetPlayClient::OnSyncCodesNotifyGecko(sf::Packet& packet)
   // Check if no codes to sync, if so return as finished
   if (m_sync_gecko_codes_count == 0)
   {
-    m_sync_gecko_codes_complete = true;
-    m_managed_gecko_codes_accepted = true;
-    SyncCodeResponse(true);
+    const bool accepted = AcceptManagedCodeLines(true, {});
+    m_sync_gecko_codes_complete = accepted;
+    SyncCodeResponse(accepted);
   }
   else
   {
@@ -2067,6 +2064,11 @@ void NetPlayClient::OnSyncCodesDataGecko(sf::Packet& packet)
 
   // Receive every code line before installing any of them
   std::vector<std::pair<u32, u32>> lines;
+  if (m_sync_gecko_codes_count > packet.getDataSize() / (sizeof(u32) * 2))
+  {
+    SyncCodeResponse(false);
+    return;
+  }
   lines.reserve(m_sync_gecko_codes_count);
   for (u32 i = 0; i < m_sync_gecko_codes_count; i++)
   {
@@ -2131,9 +2133,9 @@ void NetPlayClient::OnSyncCodesNotifyAR(sf::Packet& packet)
   // Check if no codes to sync, if so return as finished
   if (m_sync_ar_codes_count == 0)
   {
-    m_sync_ar_codes_complete = true;
-    m_managed_ar_codes_accepted = true;
-    SyncCodeResponse(true);
+    const bool accepted = AcceptManagedCodeLines(false, {});
+    m_sync_ar_codes_complete = accepted;
+    SyncCodeResponse(accepted);
   }
   else
   {
@@ -2149,6 +2151,11 @@ void NetPlayClient::OnSyncCodesDataAR(sf::Packet& packet)
 
   // Receive every code line before installing any of them
   std::vector<std::pair<u32, u32>> lines;
+  if (m_sync_ar_codes_count > packet.getDataSize() / (sizeof(u32) * 2))
+  {
+    SyncCodeResponse(false);
+    return;
+  }
   lines.reserve(m_sync_ar_codes_count);
   for (u32 i = 0; i < m_sync_ar_codes_count; i++)
   {
