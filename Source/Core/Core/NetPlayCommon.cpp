@@ -13,6 +13,7 @@
 #include "Common/IOFile.h"
 #include "Common/MsgHandler.h"
 #include "Common/SFMLHelper.h"
+#include "Core/HW/WiiSaveStructs.h"
 
 namespace NetPlay
 {
@@ -347,6 +348,26 @@ std::string GetExternalIPAddress()
   if (response.has_value())
     return std::string(response->begin(), response->end());
   return "";
+}
+
+static bool IsReadableWiiSave(const WiiSave::StoragePointer& save)
+{
+  return save && save->ReadHeader().has_value() && save->ReadBkHeader().has_value() &&
+         save->ReadFiles().has_value();
+}
+
+WiiSave::StoragePointer SelectNetPlayWiiSave(IOS::HLE::FS::FileSystem* configured_fs,
+                                             IOS::HLE::FS::FileSystem* bundled_fs, u64 title_id)
+{
+  auto configured_save = WiiSave::MakeNandStorage(configured_fs, title_id);
+  if (IsReadableWiiSave(configured_save))
+    return configured_save;
+
+  auto bundled_save = WiiSave::MakeNandStorage(bundled_fs, title_id);
+  if (IsReadableWiiSave(bundled_save))
+    return bundled_save;
+
+  return {};
 }
 
 }  // namespace NetPlay

@@ -26,6 +26,7 @@
 #include "Common/Crypto/SHA1.h"
 #include "Common/ENet.h"
 #include "Common/FileUtil.h"
+#include "Common/IniFile.h"
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
 #include "Common/NandPaths.h"
@@ -34,16 +35,19 @@
 #include "Common/Timer.h"
 #include "Common/Version.h"
 
+#include "Core/AchievementManager.h"
 #include "Core/ActionReplay.h"
 #include "Core/Boot/Boot.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
 #include "Core/Config/SessionSettings.h"
+#include "Core/ConfigLoaders/GameConfigLoader.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/GeckoCode.h"
+#include "Core/GeckoCodeConfig.h"
 #include "Core/HW/EXI/EXI.h"
 #include "Core/HW/EXI/EXI_DeviceIPL.h"
 #include "Core/Rollback/GekkoRollback.h"
@@ -53,6 +57,7 @@
 #endif
 #include "Core/HW/GBAPad.h"
 #include "Core/HW/GCMemcard/GCMemcard.h"
+#include "Core/HW/GCMemcard/GCMemcardDirectory.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/SI/SI.h"
 #include "Core/HW/SI/SI_Device.h"
@@ -1148,6 +1153,21 @@ void NetPlayClient::OnStartGame(sf::Packet& packet)
     m_rollback_player_endpoints = m_managed_config ? m_managed_rollback_endpoints :
                                                      std::move(announced_rollback_endpoints);
 
+    if (IsManagedGuest())
+    {
+      for (auto slot : ExpansionInterface::SLOTS)
+      {
+        auto& device = m_net_settings.exi_device[slot];
+        using ExpansionInterface::EXIDeviceType;
+        if (device != EXIDeviceType::None && device != EXIDeviceType::Dummy &&
+            device != EXIDeviceType::MemoryCard && device != EXIDeviceType::MemoryCardFolder)
+        {
+          device = EXIDeviceType::None;
+        }
+      }
+      m_net_settings.savedata_write = false;
+    }
+
     m_net_settings.is_hosting = m_local_player->IsHost();
   }
 
@@ -1341,6 +1361,107 @@ void NetPlayClient::OnDesyncDetected(sf::Packet& packet)
   m_dialog->OnDesync(frame, player);
 }
 
+static bool MatchesLocalWiiSave(WiiSave::Storage* local, const WiiSave::Header& header,
+                                const WiiSave::BkHeader& bk_header,
+                                const std::vector<WiiSave::Storage::SaveFile>& files)
+{
+  if (!local || !local->SaveExists())
+    return false;
+  const std::optional<WiiSave::Header> local_header = local->ReadHeader();
+  const std::optional<WiiSave::BkHeader> local_bk_header = local->ReadBkHeader();
+  const std::optional<std::vector<WiiSave::Storage::SaveFile>> local_files = local->ReadFiles();
+  if (!local_header || !local_bk_header || !local_files)
+    return false;
+
+  const u32 banner_size = header.banner_size;
+  if (u64{local_header->tid} != u64{header.tid} || u32{local_header->banner_size} != banner_size ||
+      local_header->permissions != header.permissions || local_header->unk1 != header.unk1 ||
+      local_header->md5 != header.md5 || u16{local_header->unk2} != u16{header.unk2})
+  {
+    return false;
+  }
+  const size_t banner_bytes = std::min<size_t>(banner_size, sizeof(header.banner));
+  if (!std::equal(header.banner, header.banner + banner_bytes, local_header->banner))
+    return false;
+
+  const WiiSave::BkHeader& local_bk = *local_bk_header;
+  if (u32{local_bk.size} != u32{bk_header.size} || u32{local_bk.magic} != u32{bk_header.magic} ||
+      u32{local_bk.ngid} != u32{bk_header.ngid} ||
+      u32{local_bk.number_of_files} != u32{bk_header.number_of_files} ||
+      u32{local_bk.size_of_files} != u32{bk_header.size_of_files} ||
+      u32{local_bk.unk1} != u32{bk_header.unk1} || u32{local_bk.unk2} != u32{bk_header.unk2} ||
+      u32{local_bk.total_size} != u32{bk_header.total_size} || local_bk.unk3 != bk_header.unk3 ||
+      u64{local_bk.tid} != u64{bk_header.tid} || local_bk.mac_address != bk_header.mac_address)
+  {
+    return false;
+  }
+
+  if (local_files->size() != files.size())
+    return false;
+  for (size_t i = 0; i < files.size(); ++i)
+  {
+    const WiiSave::Storage::SaveFile& expected = (*local_files)[i];
+    const WiiSave::Storage::SaveFile& received = files[i];
+    if (expected.mode != received.mode || expected.attributes != received.attributes ||
+        expected.type != received.type || expected.path != received.path)
+    {
+      return false;
+    }
+    if (received.type == WiiSave::Storage::SaveFile::Type::File)
+    {
+      const std::optional<std::vector<u8>>& expected_data = *expected.data;
+      const std::optional<std::vector<u8>>& received_data = *received.data;
+      if (!expected_data || !received_data || *expected_data != *received_data)
+        return false;
+    }
+  }
+  return true;
+}
+
+static bool MatchesLocalFile(const std::string& received_path, const std::string& local_path)
+{
+  std::string received;
+  std::string local;
+  if (!File::ReadFileToString(received_path, received))
+    return false;
+  if (File::Exists(local_path) && !File::ReadFileToString(local_path, local))
+    return false;
+  return received == local;
+}
+
+std::shared_ptr<const UICommon::GameFile> NetPlayClient::FindSelectedGameFile()
+{
+  std::lock_guard lkg(m_crit.game);
+  return m_dialog->FindGameFile(m_selected_game);
+}
+
+void NetPlayClient::RejectManagedSaveData(ManagedSaveData what)
+{
+  const auto name = [what] {
+    switch (what)
+    {
+    case ManagedSaveData::MemoryCard:
+      return "memory card";
+    case ManagedSaveData::GCIMemoryCard:
+      return "GCI memory card";
+    case ManagedSaveData::MiiData:
+      return "Mii data";
+    case ManagedSaveData::WiiSave:
+      return "Wii save";
+    case ManagedSaveData::RedirectedSave:
+      return "redirected save";
+    case ManagedSaveData::GBASave:
+      return "GBA save";
+    }
+    return "save data";
+  };
+  ERROR_LOG_FMT(NETPLAY,
+                "Managed match: rejected the host's {} because it does not match this client's",
+                name());
+  m_managed_save_data_rejected = true;
+  SyncSaveDataResponse(false);
+}
+
 void NetPlayClient::OnSyncSaveData(sf::Packet& packet)
 {
   SyncSaveDataID sub_id;
@@ -1390,6 +1511,7 @@ void NetPlayClient::OnSyncSaveDataNotify(sf::Packet& packet)
   m_wii_sync_titles.clear();
   m_wii_sync_redirect_folder.clear();
   m_wii_sync_data_ready = false;
+  m_managed_save_data_rejected = false;
 
   NOTICE_LOG_FMT(NETPLAY, "Save sync: client expects {} logical chunk(s).",
                  m_sync_save_data_count);
@@ -1440,6 +1562,22 @@ void NetPlayClient::OnSyncSaveDataRaw(sf::Packet& packet)
   }
 
   const bool success = DecompressPacketIntoFile(packet, path);
+  if (success && IsManagedGuest())
+  {
+    const auto game = FindSelectedGameFile();
+    const u16 card_size_mbits = size_override >= 0 && size_override <= 4 ?
+                                    static_cast<u16>(Memcard::MBIT_SIZE_MEMORY_CARD_59
+                                                     << size_override) :
+                                    Memcard::MBIT_SIZE_MEMORY_CARD_2043;
+    const auto slot = is_slot_a ? ExpansionInterface::Slot::A : ExpansionInterface::Slot::B;
+    if (!game ||
+        !MatchesLocalFile(path, Config::GetMemcardPath(slot, game->GetRegion(), card_size_mbits)))
+    {
+      File::Delete(path);
+      RejectManagedSaveData(ManagedSaveData::MemoryCard);
+      return;
+    }
+  }
   SyncSaveDataResponse(success);
 }
 
@@ -1463,6 +1601,37 @@ void NetPlayClient::OnSyncSaveDataGCI(sf::Packet& packet)
     return;
   }
 
+  // Managed guests: the GCI files this client would send for the selected game.
+  std::optional<std::vector<std::string>> local_gci_files;
+  std::string local_gci_folder;
+  if (IsManagedGuest())
+  {
+    const auto game = FindSelectedGameFile();
+    if (!game)
+    {
+      RejectManagedSaveData(ManagedSaveData::GCIMemoryCard);
+      return;
+    }
+    const auto slot = is_slot_a ? ExpansionInterface::Slot::A : ExpansionInterface::Slot::B;
+    local_gci_folder =
+        Config::GetGCIFolderPath(slot, Config::ToGameCubeRegion(game->GetRegion()));
+    local_gci_files.emplace();
+    if (File::IsDirectory(local_gci_folder))
+    {
+      for (const std::string& file :
+           GCMemcardDirectory::GetFileNamesForGameID(local_gci_folder + DIR_SEP, game->GetGameID()))
+      {
+        local_gci_files->push_back(file.substr(file.find_last_of('/') + 1));
+      }
+    }
+    if (local_gci_files->size() != file_count)
+    {
+      File::DeleteDirRecursively(path + DIR_SEP);
+      RejectManagedSaveData(ManagedSaveData::GCIMemoryCard);
+      return;
+    }
+  }
+
   for (u8 i = 0; i < file_count; i++)
   {
     std::string file_name;
@@ -1475,6 +1644,15 @@ void NetPlayClient::OnSyncSaveDataGCI(sf::Packet& packet)
     {
       WARN_LOG_FMT(NETPLAY, "Received invalid GCI.");
       SyncSaveDataResponse(false);
+      return;
+    }
+
+    if (local_gci_files &&
+        (std::ranges::find(*local_gci_files, file_name) == local_gci_files->end() ||
+         !MatchesLocalFile(path + DIR_SEP + file_name, local_gci_folder + DIR_SEP + file_name)))
+    {
+      File::DeleteDirRecursively(path + DIR_SEP);
+      RejectManagedSaveData(ManagedSaveData::GCIMemoryCard);
       return;
     }
   }
@@ -1503,6 +1681,17 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
   auto temp_fs = std::make_unique<IOS::HLE::FS::HostFileSystem>(path);
   std::vector<u64> titles;
 
+  // Managed guests: the NANDs this client would synchronize from, chosen as the host chooses.
+  const bool managed_guest = IsManagedGuest();
+  std::unique_ptr<IOS::HLE::FS::FileSystem> local_configured_fs;
+  std::unique_ptr<IOS::HLE::FS::FileSystem> local_bundled_fs;
+  if (managed_guest)
+  {
+    local_configured_fs = IOS::HLE::FS::MakeFileSystem(IOS::HLE::FS::Location::Configured);
+    local_bundled_fs = std::make_unique<IOS::HLE::FS::HostFileSystem>(File::GetSysDirectory() +
+                                                                     NETPLAY_SAVE_DIR);
+  }
+
   constexpr IOS::HLE::FS::Modes fs_modes{
       IOS::HLE::FS::Mode::ReadWrite,
       IOS::HLE::FS::Mode::ReadWrite,
@@ -1517,6 +1706,25 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
     INFO_LOG_FMT(NETPLAY, "Received Mii data.");
 
     auto buffer = DecompressPacketIntoBuffer(packet);
+
+    if (managed_guest && buffer)
+    {
+      std::optional<std::vector<u8>> local_mii;
+      if (auto local_file = local_configured_fs->OpenFile(IOS::PID_KERNEL, IOS::PID_KERNEL,
+                                                          Common::GetMiiDatabasePath(),
+                                                          IOS::HLE::FS::Mode::Read))
+      {
+        const auto status = local_file->GetStatus();
+        local_mii.emplace(status ? status->size : 0);
+        if (!status || !local_file->Read(local_mii->data(), local_mii->size()))
+          local_mii.reset();
+      }
+      if (!local_mii || *local_mii != *buffer)
+      {
+        RejectManagedSaveData(ManagedSaveData::MiiData);
+        return;
+      }
+    }
 
     temp_fs->CreateFullPath(IOS::PID_KERNEL, IOS::PID_KERNEL, "/shared2/menu/FaceLib/", 0,
                             fs_modes);
@@ -1609,6 +1817,18 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
       files.push_back(std::move(file));
     }
 
+    if (managed_guest)
+    {
+      const auto local_save = SelectNetPlayWiiSave(local_configured_fs.get(),
+                                                   local_bundled_fs.get(), title_id);
+      if (!MatchesLocalWiiSave(local_save.get(), header, bk_header, files))
+      {
+        ERROR_LOG_FMT(NETPLAY, "Managed match: Wii save of title {:016x} differs", title_id);
+        RejectManagedSaveData(ManagedSaveData::WiiSave);
+        return;
+      }
+    }
+
     if (!save->WriteHeader(header) || !save->WriteBkHeader(bk_header) || !save->WriteFiles(files))
     {
       PanicAlertFmtT("Failed to write Wii save.");
@@ -1621,6 +1841,13 @@ void NetPlayClient::OnSyncSaveDataWii(sf::Packet& packet)
   packet >> has_redirected_save;
   if (has_redirected_save)
   {
+    // Managed games never boot through Riivolution, so a legitimate host never sends one.
+    if (managed_guest)
+    {
+      RejectManagedSaveData(ManagedSaveData::RedirectedSave);
+      return;
+    }
+
     INFO_LOG_FMT(NETPLAY, "Received redirected save.");
     if (!DecompressPacketIntoFolder(packet, redirect_path))
     {
@@ -1640,6 +1867,13 @@ void NetPlayClient::OnSyncSaveDataGBA(sf::Packet& packet)
   packet >> slot;
 
   INFO_LOG_FMT(NETPLAY, "Received GBA save for slot {}.", slot);
+
+  // Managed matches never connect GBAs, so a legitimate host never sends a GBA save.
+  if (IsManagedGuest())
+  {
+    RejectManagedSaveData(ManagedSaveData::GBASave);
+    return;
+  }
 
   const std::string path =
       fmt::format("{}{}{}.sav", File::GetUserPath(D_GBAUSER_IDX), GBA_SAVE_NETPLAY, slot + 1);
@@ -1697,6 +1931,106 @@ void NetPlayClient::OnSyncCodesNotify()
   // Set both codes as unsynced
   m_sync_gecko_codes_complete = false;
   m_sync_ar_codes_complete = false;
+  m_managed_gecko_codes_accepted = false;
+  m_managed_ar_codes_accepted = false;
+}
+
+bool NetPlayClient::IsManagedGuest() const
+{
+  return m_managed_config.has_value() && m_local_player && !m_local_player->IsHost();
+}
+
+
+std::optional<std::vector<std::pair<u32, u32>>>
+NetPlayClient::GetExpectedManagedCodeLines(bool gecko)
+{
+  std::vector<std::pair<u32, u32>> lines;
+  Common::IniFile global_ini;
+  Common::IniFile local_ini;
+
+  if (!m_managed_config->gecko_codes_path.empty())
+  {
+    // The host sends no AR codes alongside a managed code file.
+    if (!gecko)
+      return lines;
+    if (!local_ini.Load(m_managed_config->gecko_codes_path))
+    {
+      ERROR_LOG_FMT(NETPLAY, "Could not load managed Gecko code file: {}",
+                    m_managed_config->gecko_codes_path);
+      return std::nullopt;
+    }
+    for (const Gecko::GeckoCode& code : Gecko::LoadCodes(global_ini, local_ini))
+    {
+      for (const Gecko::GeckoCode::Code& line : code.codes)
+        lines.emplace_back(line.address, line.data);
+    }
+    return lines;
+  }
+
+  const auto game = FindSelectedGameFile();
+  if (!game)
+    return std::nullopt;
+
+  const std::string_view game_id = game->GetGameID();
+  const u16 revision = game->GetRevision();
+  for (const std::string& filename : ConfigLoaders::GetGameIniFilenames(game_id, revision))
+    global_ini.Load(File::GetSysDirectory() + GAMESETTINGS_DIR DIR_SEP + filename, true);
+  for (const std::string& filename : ConfigLoaders::GetGameIniFilenames(game_id, revision))
+    local_ini.Load(File::GetUserPath(D_GAMESETTINGS_IDX) + filename, true);
+
+  if (gecko)
+  {
+    std::vector<Gecko::GeckoCode> codes = Gecko::LoadCodes(global_ini, local_ini);
+#ifdef USE_RETRO_ACHIEVEMENTS
+    AchievementManager::GetInstance().FilterApprovedGeckoCodes(codes, game_id, revision);
+#endif  // USE_RETRO_ACHIEVEMENTS
+    for (const Gecko::GeckoCode& code : codes)
+    {
+      if (!code.enabled)
+        continue;
+      for (const Gecko::GeckoCode::Code& line : code.codes)
+        lines.emplace_back(line.address, line.data);
+    }
+  }
+  else
+  {
+    std::vector<ActionReplay::ARCode> codes = ActionReplay::LoadCodes(global_ini, local_ini);
+#ifdef USE_RETRO_ACHIEVEMENTS
+    AchievementManager::GetInstance().FilterApprovedARCodes(codes, game_id, revision);
+#endif  // USE_RETRO_ACHIEVEMENTS
+    for (const ActionReplay::ARCode& code : codes)
+    {
+      if (!code.enabled)
+        continue;
+      for (const ActionReplay::AREntry& op : code.ops)
+        lines.emplace_back(op.cmd_addr, op.value);
+    }
+  }
+  return lines;
+}
+
+bool NetPlayClient::AcceptManagedCodeLines(bool gecko,
+                                           const std::vector<std::pair<u32, u32>>& lines)
+{
+  if (!IsManagedGuest())
+    return true;
+
+  bool& accepted = gecko ? m_managed_gecko_codes_accepted : m_managed_ar_codes_accepted;
+  accepted = false;
+  if (!lines.empty())
+  {
+    const auto expected = GetExpectedManagedCodeLines(gecko);
+    if (!expected || *expected != lines)
+    {
+      ERROR_LOG_FMT(NETPLAY,
+                    "Managed match: rejected {} {} code line(s) from the host because they do not "
+                    "match this client's codes",
+                    lines.size(), gecko ? "Gecko" : "AR");
+      return false;
+    }
+  }
+  accepted = true;
+  return true;
 }
 
 void NetPlayClient::OnSyncCodesNotifyGecko(sf::Packet& packet)
@@ -1716,6 +2050,7 @@ void NetPlayClient::OnSyncCodesNotifyGecko(sf::Packet& packet)
   if (m_sync_gecko_codes_count == 0)
   {
     m_sync_gecko_codes_complete = true;
+    m_managed_gecko_codes_accepted = true;
     SyncCodeResponse(true);
   }
   else
@@ -1730,40 +2065,54 @@ void NetPlayClient::OnSyncCodesDataGecko(sf::Packet& packet)
   if (m_local_player->IsHost())
     return;
 
-  std::vector<Gecko::GeckoCode> synced_codes;
-  synced_codes.reserve(m_sync_gecko_codes_count);
-
-  Gecko::GeckoCode gcode{};
-  gcode.name = "Synced Codes";
-  gcode.enabled = true;
-
-  // Receive code contents from packet
+  // Receive every code line before installing any of them
+  std::vector<std::pair<u32, u32>> lines;
+  lines.reserve(m_sync_gecko_codes_count);
   for (u32 i = 0; i < m_sync_gecko_codes_count; i++)
   {
-    Gecko::GeckoCode::Code new_code;
-    packet >> new_code.address;
-    packet >> new_code.data;
-
-    INFO_LOG_FMT(NETPLAY, "Received {:08x} {:08x}", new_code.address, new_code.data);
-
-    gcode.codes.push_back(std::move(new_code));
-
-    if (++m_sync_gecko_codes_success_count >= m_sync_gecko_codes_count)
+    u32 address = 0;
+    u32 data = 0;
+    packet >> address >> data;
+    if (!packet)
     {
-      m_sync_gecko_codes_complete = true;
-      SyncCodeResponse(true);
+      SyncCodeResponse(false);
+      return;
     }
+    lines.emplace_back(address, data);
   }
 
-  // Add gcode containing all codes to Gecko Code vector
-  synced_codes.push_back(std::move(gcode));
+  if (!AcceptManagedCodeLines(true, lines))
+  {
+    SyncCodeResponse(false);
+    return;
+  }
 
-  // Clear Vector if received 0 codes (match host's end when using no codes)
-  if (m_sync_gecko_codes_count == 0)
-    synced_codes.clear();
+  // Bundle every line into one code (none when the host uses no codes)
+  std::vector<Gecko::GeckoCode> synced_codes;
+  if (!lines.empty())
+  {
+    Gecko::GeckoCode gcode{};
+    gcode.name = "Synced Codes";
+    gcode.enabled = true;
+    for (const auto& [address, data] : lines)
+    {
+      Gecko::GeckoCode::Code new_code;
+      new_code.address = address;
+      new_code.data = data;
+      gcode.codes.push_back(std::move(new_code));
+    }
+    synced_codes.push_back(std::move(gcode));
+  }
 
   // Copy this to the vector located in GeckoCode.cpp
   Gecko::UpdateSyncedCodes(synced_codes);
+
+  if (!lines.empty())
+  {
+    m_sync_gecko_codes_success_count = m_sync_gecko_codes_count;
+    m_sync_gecko_codes_complete = true;
+    SyncCodeResponse(true);
+  }
 }
 
 void NetPlayClient::OnSyncCodesNotifyAR(sf::Packet& packet)
@@ -1783,6 +2132,7 @@ void NetPlayClient::OnSyncCodesNotifyAR(sf::Packet& packet)
   if (m_sync_ar_codes_count == 0)
   {
     m_sync_ar_codes_complete = true;
+    m_managed_ar_codes_accepted = true;
     SyncCodeResponse(true);
   }
   else
@@ -1797,39 +2147,51 @@ void NetPlayClient::OnSyncCodesDataAR(sf::Packet& packet)
   if (m_local_player->IsHost())
     return;
 
-  std::vector<ActionReplay::ARCode> synced_codes;
-  synced_codes.reserve(m_sync_ar_codes_count);
-
-  ActionReplay::ARCode arcode{};
-  arcode.name = "Synced Codes";
-  arcode.enabled = true;
-
-  // Receive code contents from packet
+  // Receive every code line before installing any of them
+  std::vector<std::pair<u32, u32>> lines;
+  lines.reserve(m_sync_ar_codes_count);
   for (u32 i = 0; i < m_sync_ar_codes_count; i++)
   {
-    ActionReplay::AREntry new_code;
-    packet >> new_code.cmd_addr;
-    packet >> new_code.value;
-
-    INFO_LOG_FMT(NETPLAY, "Received {:08x} {:08x}", new_code.cmd_addr, new_code.value);
-    arcode.ops.push_back(new_code);
-
-    if (++m_sync_ar_codes_success_count >= m_sync_ar_codes_count)
+    u32 cmd_addr = 0;
+    u32 value = 0;
+    packet >> cmd_addr >> value;
+    if (!packet)
     {
-      m_sync_ar_codes_complete = true;
-      SyncCodeResponse(true);
+      SyncCodeResponse(false);
+      return;
     }
+
+    INFO_LOG_FMT(NETPLAY, "Received {:08x} {:08x}", cmd_addr, value);
+    lines.emplace_back(cmd_addr, value);
   }
 
-  // Add arcode containing all codes to AR Code vector
-  synced_codes.push_back(std::move(arcode));
+  if (!AcceptManagedCodeLines(false, lines))
+  {
+    SyncCodeResponse(false);
+    return;
+  }
 
-  // Clear Vector if received 0 codes (match host's end when using no codes)
-  if (m_sync_ar_codes_count == 0)
-    synced_codes.clear();
+  // Bundle every line into one code (none when the host uses no codes)
+  std::vector<ActionReplay::ARCode> synced_codes;
+  if (!lines.empty())
+  {
+    ActionReplay::ARCode arcode{};
+    arcode.name = "Synced Codes";
+    arcode.enabled = true;
+    for (const auto& [cmd_addr, value] : lines)
+      arcode.ops.emplace_back(cmd_addr, value);
+    synced_codes.push_back(std::move(arcode));
+  }
 
   // Copy this to the vector located in ActionReplay.cpp
   ActionReplay::UpdateSyncedCodes(synced_codes);
+
+  if (!lines.empty())
+  {
+    m_sync_ar_codes_success_count = m_sync_ar_codes_count;
+    m_sync_ar_codes_complete = true;
+    SyncCodeResponse(true);
+  }
 }
 
 void NetPlayClient::OnComputeGameDigest(sf::Packet& packet)
@@ -2118,6 +2480,25 @@ bool NetPlayClient::StartGame(const std::string& path)
                   "this boot");
     PanicAlertFmtT("Fresh Wii save synchronization data was not received for this boot. The game "
                    "was not started to prevent a NetPlay desync.");
+    SendStopGamePacket();
+    return false;
+  }
+
+  if (IsManagedGuest() && m_managed_save_data_rejected)
+  {
+    ERROR_LOG_FMT(NETPLAY, "Refusing to start: the host's save data was rejected");
+    PanicAlertFmtT("The host's save data does not match this match's saves. The game was not "
+                   "started.");
+    SendStopGamePacket();
+    return false;
+  }
+
+  if (IsManagedGuest() && m_net_settings.sync_codes &&
+      (!m_managed_gecko_codes_accepted || !m_managed_ar_codes_accepted))
+  {
+    ERROR_LOG_FMT(NETPLAY, "Refusing to start: the host's synchronized codes were not verified");
+    PanicAlertFmtT("The host's cheat codes could not be verified against this match's codes. The "
+                   "game was not started.");
     SendStopGamePacket();
     return false;
   }

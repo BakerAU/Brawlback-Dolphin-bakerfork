@@ -1,5 +1,6 @@
 #include "input.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -21,10 +22,13 @@ Gekko::InputBuffer::InputBuffer() {
 
 void Gekko::InputBuffer::Init(u8 delay, u8 input_window, u32 input_size, u32 buffer_size)
 {
+	_inputs.clear();
+
 	_input_delay = delay;
 	_input_size = input_size;
     _buff_size = buffer_size;
 	_input_prediction_window = input_window;
+    _running_ahead = false;
 
 	_last_received_input = GameInput::NULL_FRAME;
 
@@ -61,7 +65,7 @@ void Gekko::InputBuffer::AddInput(Frame frame, u8* input)
     }
 
     const Frame idx = frame % _buff_size;
-    if (_input_prediction_window > 0 && _first_predicted_input == frame) {
+    if (_first_predicted_input == frame) {
         if (!_inputs[idx]->IsEqualTo(input)) {
             // incorrect prediction
             _incorrent_predicted_inputs.push_back(_first_predicted_input);
@@ -100,6 +104,37 @@ void Gekko::InputBuffer::AddInput(Frame frame, u8* input)
     _last_received_input++;
 }
 
+void Gekko::InputBuffer::OverwriteInput(Frame frame, u8* input)
+{
+    // only inputs the buffer already received can be replaced.
+    if (frame < 0 || frame > _last_received_input) {
+        return;
+    }
+
+    const Frame idx = frame % _buff_size;
+    if (_inputs[idx]->frame != frame) {
+        return;
+    }
+
+    if (_inputs[idx]->IsEqualTo(input)) {
+        return;
+    }
+
+    _inputs[idx]->Init(frame, input, _input_size);
+
+    // register the frame as a misprediction so the next rollback corrects it.
+    // keep the queue sorted so the front stays the lowest incorrect frame.
+    auto it = std::lower_bound(
+        _incorrent_predicted_inputs.begin(),
+        _incorrent_predicted_inputs.end(),
+        frame
+    );
+
+    if (it == _incorrent_predicted_inputs.end() || *it != frame) {
+        _incorrent_predicted_inputs.insert(it, frame);
+    }
+}
+
 void Gekko::InputBuffer::SetDelay(u8 delay)
 {
 	// early return AddLocalInput will handle it
@@ -108,7 +143,7 @@ void Gekko::InputBuffer::SetDelay(u8 delay)
 		return;
 	}
 
-	// when our current delay is smaller then the new delay
+	// when our current delay is smaller then the new delay 
 	// all we have to do is expand the delay with the last input we received
 	if (_input_delay < delay) {
 		_input_delay = delay;
@@ -123,8 +158,8 @@ void Gekko::InputBuffer::SetDelay(u8 delay)
 		return;
 	}
 
-	// if our current delay is bigger then our new delay the plan is different.
-	// since we probably already sent the inputs up to _last_received_input
+	// if our current delay is bigger then our new delay the plan is different. 
+	// since we probably already sent the inputs up to _last_received_input 
 	// which includes the previous delay we should not modify any inputs that happend before that
 	// this will probably mean that it will drop local inputs until the local machine catches up
 	if (_input_delay > delay) {
@@ -133,7 +168,7 @@ void Gekko::InputBuffer::SetDelay(u8 delay)
 	}
 }
 
-u8 Gekko::InputBuffer::GetDelay()
+u8 Gekko::InputBuffer::GetDelay() 
 {
 	return _input_delay;
 }
@@ -157,6 +192,13 @@ void Gekko::InputBuffer::ResetPrediction()
 Frame Gekko::InputBuffer::GetLastReceivedFrame()
 {
 	return _last_received_input;
+}
+
+void Gekko::InputBuffer::SetLastReceivedFrame(Frame frame)
+{
+    _last_received_input = frame;
+    ResetPrediction();
+    _incorrent_predicted_inputs.clear();
 }
 
 void Gekko::InputBuffer::ClearIncorrectFrames(Frame clear_limit)
@@ -200,8 +242,11 @@ bool Gekko::InputBuffer::HandleInputPrediction(Frame frame)
 }
 
 bool Gekko::InputBuffer::CanPredictInput() {
-	const Frame diff = std::abs(_last_predicted_input) - std::abs(_first_predicted_input) + 1;
-	return _input_prediction_window > 0 && diff < _input_prediction_window;
+	if (_first_predicted_input == GameInput::NULL_FRAME) {
+		return _input_prediction_window > 0;
+	}
+	const Frame diff = _last_predicted_input - _first_predicted_input + 1;
+	return diff < _input_prediction_window;
 }
 
 u32 Gekko::InputBuffer::PreviousFrame(Frame frame)

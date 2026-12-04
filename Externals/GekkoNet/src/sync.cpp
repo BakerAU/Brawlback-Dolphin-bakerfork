@@ -45,12 +45,22 @@ void Gekko::SyncSystem::AddRemoteInput(Handle player, u8* input, Frame frame)
 	_input_buffers[player].AddInput(frame, input);
 }
 
+void Gekko::SyncSystem::OverwriteInput(Handle player, u8* input, Frame frame)
+{
+	// drop inputs from incorrect handles
+    if (player >= _num_players || player < 0) {
+        return;
+    }
+
+	_input_buffers[player].OverwriteInput(frame, input);
+}
+
 void Gekko::SyncSystem::IncrementFrame()
 {
 	_current_frame++;
 }
 
-bool Gekko::SyncSystem::GetSpectatorInputs(std::unique_ptr<u8[]>& inputs, Frame frame)
+bool Gekko::SyncSystem::GetSpectatorInputs(std::unique_ptr<u8[]>& inputs, Frame frame) 
 {
     auto all_input = std::make_unique<u8[]>(_input_size * _num_players);
 	for (u8 i = 0; i < _num_players; i++) {
@@ -78,7 +88,7 @@ bool Gekko::SyncSystem::GetCurrentInputs(std::unique_ptr<u8[]>& inputs, Frame& f
     auto all_input = std::make_unique<u8[]>(_input_size * _num_players);
 	for (u8 i = 0; i < _num_players; i++) {
 		auto inp = _input_buffers[i].GetInput(_current_frame, true);
-
+	
 		if (inp->frame == GameInput::NULL_FRAME) {
 			return false;
 		}
@@ -91,9 +101,9 @@ bool Gekko::SyncSystem::GetCurrentInputs(std::unique_ptr<u8[]>& inputs, Frame& f
 }
 
 bool Gekko::SyncSystem::GetLocalInput(Handle player, std::unique_ptr<u8[]>& input, Frame frame)
-{
+{	
 	auto inp = _input_buffers[player].GetInput(frame);
-	if (inp->frame == GameInput::NULL_FRAME) {
+	if (inp->frame == GameInput::NULL_FRAME) {	
 		return false;
 	}
 	std::memcpy(input.get(), inp->input.get(), _input_size);
@@ -157,9 +167,17 @@ Frame Gekko::SyncSystem::GetLastReceivedFrom(Handle player)
     return GameInput::NULL_FRAME;
 }
 
+void Gekko::SyncSystem::SetLastReceivedFrame(Frame frame)
+{
+    for (u8 i = 0; i < _num_players; i++) {
+        _input_buffers[i].SetLastReceivedFrame(frame);
+    }
+}
+
 void Gekko::SyncSystem::ClearIncorrectFramesUpTo(Frame clear_limit)
 {
     for (i32 i = 0; i < _num_players; i++) {
         _input_buffers[i].ClearIncorrectFrames(clear_limit);
     }
 }
+

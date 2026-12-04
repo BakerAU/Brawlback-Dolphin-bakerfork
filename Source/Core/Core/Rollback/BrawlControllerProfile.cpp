@@ -96,6 +96,33 @@ void WriteBigEndianU16(std::vector<u8>* bytes, std::size_t offset, u16 value)
   (*bytes)[offset] = static_cast<u8>(value >> 8);
   (*bytes)[offset + 1] = static_cast<u8>(value);
 }
+
+// The rumble flag and button layout bytes Brawl's controls menu can produce. The game indexes its
+// own tables with these values, so anything else must never reach its save.
+bool AreControlsValid(const std::array<u8, BRAWL_CONTROLLER_PROFILE_SIZE>& controls)
+{
+  if (controls[0] > 1)
+    return false;
+  for (u32 i = 0; i < CONTROLS_LAYOUT_SIZE; ++i)
+  {
+    const u8 value = controls[1 + i];
+    const u8 mask = i == 11 ? 0xF0 : i == 0x1F ? 0xC3 : i == 0x2C ? 0x80 : 0;
+    if (mask ? (value & ~mask) != 0 : value > 0x0E)
+      return false;
+  }
+  return true;
+}
+
+// A tag is stored as the canonical code units Brawl's keyboard produces.
+bool IsCanonicalTag(const std::u16string& tag)
+{
+  if (tag.empty() || tag.size() > TAG_CHARS)
+    return false;
+  return std::all_of(tag.begin(), tag.end(), [](char16_t character) {
+    const std::optional<char16_t> canonical = EncodeBrawlTagCharacter(character);
+    return canonical && *canonical == character;
+  });
+}
 }  // namespace
 
 std::optional<std::u16string> EncodeBrawlTag(std::string_view tag)
@@ -145,15 +172,8 @@ std::optional<BrawlControllerProfile> ParseBrawlControllerProfile(std::string_vi
       return std::nullopt;
     profile.controls[i] = static_cast<u8>((high << 4) | low);
   }
-  if (profile.controls[0] > 1)
+  if (!AreControlsValid(profile.controls))
     return std::nullopt;
-  for (u32 i = 0; i < CONTROLS_LAYOUT_SIZE; ++i)
-  {
-    const u8 value = profile.controls[1 + i];
-    const u8 mask = i == 11 ? 0xF0 : i == 0x1F ? 0xC3 : i == 0x2C ? 0x80 : 0;
-    if (mask ? (value & ~mask) != 0 : value > 0x0E)
-      return std::nullopt;
-  }
   return profile;
 }
 
@@ -303,6 +323,12 @@ DeserializeBrawlControllerProfiles(std::span<const u8> bytes)
     }
     std::copy_n(bytes.begin() + offset, profile.controls.size(), profile.controls.begin());
     offset += profile.controls.size();
+
+    // NPR files are shared between players. Hold them to the same rules as a locally entered
+    // profile, since an enabled profile is written into the save the game parses. Disabled
+    // profiles are never written, so their controls do not matter.
+    if (profile.Enabled() && (!IsCanonicalTag(profile.tag) || !AreControlsValid(profile.controls)))
+      return std::nullopt;
   }
   return profiles;
 }

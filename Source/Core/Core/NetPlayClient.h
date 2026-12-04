@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -55,6 +56,9 @@ struct ManagedNetPlayConfig
   std::string player_id;
   std::string rendezvous_token;
   std::string session_fingerprint;
+  // The ticket's own copy of the match's Gecko codes. A managed client only runs codes from the
+  // host that match what it would run itself, so a peer cannot inject code.
+  std::string gecko_codes_path;
   int seat = 0;
   int player_count = 0;
   bool coordinator = false;
@@ -375,6 +379,20 @@ private:
   void OnSyncCodesDataGecko(sf::Packet& packet);
   void OnSyncCodesNotifyAR(sf::Packet& packet);
   void OnSyncCodesDataAR(sf::Packet& packet);
+  bool IsManagedGuest() const;
+  std::shared_ptr<const UICommon::GameFile> FindSelectedGameFile();
+  enum class ManagedSaveData
+  {
+    MemoryCard,
+    GCIMemoryCard,
+    MiiData,
+    WiiSave,
+    RedirectedSave,
+    GBASave,
+  };
+  void RejectManagedSaveData(ManagedSaveData what);
+  std::optional<std::vector<std::pair<u32, u32>>> GetExpectedManagedCodeLines(bool gecko);
+  bool AcceptManagedCodeLines(bool gecko, const std::vector<std::pair<u32, u32>>& lines);
   void OnComputeGameDigest(sf::Packet& packet);
   void OnGameDigestProgress(sf::Packet& packet);
   void OnGameDigestResult(sf::Packet& packet);
@@ -407,6 +425,11 @@ private:
   u16 m_sync_ar_codes_count = 0;
   u16 m_sync_ar_codes_success_count = 0;
   bool m_sync_ar_codes_complete = false;
+  // Managed guests only: whether this boot's synchronized codes were checked and accepted.
+  bool m_managed_gecko_codes_accepted = false;
+  bool m_managed_ar_codes_accepted = false;
+  // Managed guests only: the host sent save data this client refused for the current boot.
+  bool m_managed_save_data_rejected = false;
   std::unordered_map<u32, sf::Packet> m_chunked_data_receive_queue;
 
   u64 m_initial_rtc = 0;
