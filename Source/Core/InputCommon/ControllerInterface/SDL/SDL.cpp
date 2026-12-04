@@ -171,6 +171,11 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
       break;
     }
   }
+  // TODO: This hint should be adjusted when the config changes,
+  //  but SDL requires it be set before joystick initialization,
+  //  and ControllerInterface isn't prepared for SDL to spontaneously re-initialize itself.
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, is_gc_adapter_configured ? "0" : "1");
+
   // Load all the hints from the config file
   std::shared_ptr<Config::Layer> layer = Config::GetLayer(Config::LayerType::Base);
   const Config::Section& section = layer->GetSection(Config::System::Main, "SDL_Hints");
@@ -181,14 +186,6 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
 
     if (value)
       SDL_SetHint(location.key.c_str(), value->c_str());
-  }
-
-  // SDL and Dolphin's native adapter backend cannot own the adapter simultaneously. Apply this
-  // after user hints and with override priority so neither a saved hint nor an environment value
-  // can let SDL claim an adapter that Dolphin is configured to read natively.
-  if (is_gc_adapter_configured)
-  {
-    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "0", SDL_HINT_OVERRIDE);
   }
 
   m_hotplug_thread = std::thread([this] {
