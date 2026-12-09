@@ -200,7 +200,8 @@ void OnScreenDisplayPane::AddDescriptions()
       "Shows the player's maximum ping while playing on "
       "NetPlay.<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static const char TR_SHOW_MATCHMAKING_OPPONENT_DESCRIPTION[] =
-      QT_TR_NOOP("Shows the other players' names during a matchmaking game.");
+      QT_TR_NOOP("Shows the other players' names during a matchmaking game."
+                 "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
   static const char TR_SHOW_NETPLAY_MESSAGES_DESCRIPTION[] =
       QT_TR_NOOP("Shows chat messages, buffer changes, and desync alerts "
                  "while playing NetPlay.<br><br><dolphin_emphasis>If unsure, leave "
