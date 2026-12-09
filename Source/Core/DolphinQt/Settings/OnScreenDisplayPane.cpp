@@ -91,7 +91,7 @@ void OnScreenDisplayPane::CreateLayout()
 
   m_show_ping = new ConfigBool(tr("Show NetPlay Ping"), Config::GFX_SHOW_NETPLAY_PING);
   m_show_opponent =
-      new ConfigBool(tr("Show Matchmaking Opponent"), Config::GFX_SHOW_MATCHMAKING_OPPONENT);
+      new ConfigBool(tr("Show Matchmaking Players"), Config::GFX_SHOW_MATCHMAKING_OPPONENT);
   m_show_chat = new ConfigBool(tr("Show NetPlay Chat"), Config::GFX_SHOW_NETPLAY_MESSAGES);
 
   netplay_layout->addWidget(m_show_ping, 0, 0);
@@ -200,7 +200,7 @@ void OnScreenDisplayPane::AddDescriptions()
       "Shows the player's maximum ping while playing on "
       "NetPlay.<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
   static const char TR_SHOW_MATCHMAKING_OPPONENT_DESCRIPTION[] =
-      QT_TR_NOOP("Shows the other players' names during a matchmaking game."
+      QT_TR_NOOP("Shows player names and ports during a matchmaking game."
                  "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
   static const char TR_SHOW_NETPLAY_MESSAGES_DESCRIPTION[] =
       QT_TR_NOOP("Shows chat messages, buffer changes, and desync alerts "

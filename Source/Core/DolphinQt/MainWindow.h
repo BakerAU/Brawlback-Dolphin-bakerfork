@@ -280,6 +280,7 @@ private:
     std::string match_id;
     std::string player_id;
     std::string display_name;
+    std::array<std::string, 4> osd_player_names;
     std::string rendezvous_address;
     std::string rendezvous_token;
     std::string session_fingerprint;

@@ -11,6 +11,7 @@
 #include "Common/HookableEvent.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Core.h"
+#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VideoConfig.h"
 
 PerformanceMetrics::PerformanceMetrics()
@@ -294,7 +295,13 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
     ImGui::End();
   }
 
-  if (g_ActiveConfig.bShowFPS || g_ActiveConfig.bShowFTimes)
+  const auto player_names = Config::Get(Config::GFX_SHOW_MATCHMAKING_OPPONENT) ?
+                                OSD::GetMatchmakingPlayerNames() :
+                                std::array<std::string, 4>{};
+  const bool show_player_names =
+      std::any_of(player_names.begin(), player_names.end(),
+                  [](const std::string& name) { return !name.empty(); });
+  if (g_ActiveConfig.bShowFPS || g_ActiveConfig.bShowFTimes || show_player_names)
   {
     // P+ change: Position in the top-left corner of the screen.
     ImGui::SetNextWindowPos(ImVec2(window_x_left, window_y_left), set_next_position_condition,
@@ -310,6 +317,33 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       clamp_window_position();
       if (g_ActiveConfig.bShowFPS)
         ImGui::TextColored(ImVec4(r, g, b, 1.0f), "FPS:%7.2lf", fps);
+      if (show_player_names && ImGui::BeginTable("MatchmakingPlayers", 2,
+                                                ImGuiTableFlags_SizingFixedFit |
+                                                    ImGuiTableFlags_NoSavedSettings))
+      {
+        // Reserve the same space for each port, regardless of the current names or player count.
+        constexpr float column_width_in_font_sizes = 19.0f;
+        const float available_width = std::max(
+            1.0f, display_size.x - 2 * window_padding - 2 * ImGui::GetStyle().WindowPadding.x -
+                      4 * ImGui::GetStyle().CellPadding.x);
+        const float column_width =
+            std::min(column_width_in_font_sizes * ImGui::GetFontSize(), available_width / 2);
+        ImGui::TableSetupColumn("P1/P2", ImGuiTableColumnFlags_WidthFixed, column_width);
+        ImGui::TableSetupColumn("P3/P4", ImGuiTableColumnFlags_WidthFixed, column_width);
+        for (int row = 0; row < 2; ++row)
+        {
+          ImGui::TableNextRow(ImGuiTableRowFlags_None, ImGui::GetTextLineHeight());
+          for (int column = 0; column < 2; ++column)
+          {
+            ImGui::TableSetColumnIndex(column);
+            const int player = row + column * 2;
+            if (!player_names[player].empty())
+              ImGui::TextColored(ImVec4(r, g, b, 1.0f), "P%d: %s", player + 1,
+                                 player_names[player].c_str());
+          }
+        }
+        ImGui::EndTable();
+      }
       if (g_ActiveConfig.bShowFTimes)
       {
         ImGui::TextColored(ImVec4(r, g, b, 1.0f), "dt:%6.2lfms",

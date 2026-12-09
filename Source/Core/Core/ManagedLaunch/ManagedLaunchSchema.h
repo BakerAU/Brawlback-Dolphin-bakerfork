@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <string>
 #include <optional>
 #include <utility>
@@ -11,6 +13,8 @@
 
 namespace Core::ManagedLaunch
 {
+constexpr std::size_t MAX_PLAYER_NAME_CODE_POINTS = 16;
+
 struct ValidationResult
 {
   bool valid = false;
@@ -25,6 +29,7 @@ class Ticket final
 {
 public:
   const picojson::object& GetFields() const { return m_fields; }
+  std::array<std::string, 4> GetPlayerNames() const;
 
 private:
   friend struct ParseResult;

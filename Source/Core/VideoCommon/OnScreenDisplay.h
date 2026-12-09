@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -50,6 +51,11 @@ void AddTypedMessage(MessageType type, std::string message, u32 ms = Duration::S
 // Draw the current messages on the screen. Only call once per frame.
 void DrawMessages();
 void ClearMessages();
+
+// Matchmaking names are set by the UI thread and read by the video thread.
+void SetMatchmakingPlayerNames(std::array<std::string, 4> names);
+void SetMatchmakingGameActive(bool active);
+std::array<std::string, 4> GetMatchmakingPlayerNames();
 
 void SetObscuredPixelsLeft(int width);
 void SetObscuredPixelsTop(int height);

@@ -4,6 +4,7 @@
 #include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <initializer_list>
@@ -428,6 +429,55 @@ ParseResult ParseTicket(const picojson::value& root)
   if (!validation)
     return {.ticket = std::nullopt, .error = validation.error};
   return {.ticket = Ticket{root.get<picojson::object>()}, .error = {}};
+}
+
+namespace
+{
+std::string LimitPlayerNameLength(std::string_view name)
+{
+  std::size_t code_points = 0;
+
+  for (std::size_t i = 0; i < name.size(); ++i)
+  {
+    const auto byte = static_cast<unsigned char>(name[i]);
+
+    // 0xc0 and 0x80 are the two high bits of a UTF-8 continuation byte.
+    // If the byte is not a continuation byte, it is the start of a new code point.
+
+    if ((byte & 0xc0) != 0x80)
+    {
+      if (code_points == MAX_PLAYER_NAME_CODE_POINTS)
+        return std::string{name.substr(0, i)};
+      
+      code_points++;
+    }
+  }
+
+  return std::string{name};
+}
+
+std::array<std::string, 4> CollectPlayerNames(const picojson::array& players)
+{
+  std::array<std::string, 4> names;
+  for (const auto& player : players)
+  {
+    const auto& fields = player.get<picojson::object>();
+    const double seat = fields.at("seat").get<double>();
+    const auto names_index = static_cast<std::size_t>(seat) - 1;
+
+    names[names_index] = LimitPlayerNameLength(fields.at("display_name").get<std::string>());
+  }
+
+  return names;
+}
+}  // namespace
+
+std::array<std::string, 4> Ticket::GetPlayerNames() const
+{
+  if (m_fields.at("mode").get<std::string>() != "netplay")
+    return {};
+
+  return CollectPlayerNames(m_fields.at("players").get<picojson::array>());
 }
 
 std::string NormalizedSummary(const picojson::value& root)
