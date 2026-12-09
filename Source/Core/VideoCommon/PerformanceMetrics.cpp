@@ -4,6 +4,8 @@
 #include "VideoCommon/PerformanceMetrics.h"
 
 #include <algorithm>
+#include <array>
+#include <string>
 
 #include <imgui.h>
 #include <implot.h>
@@ -13,6 +15,85 @@
 #include "Core/Core.h"
 #include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VideoConfig.h"
+
+namespace
+{
+using PlayerNames = std::array<std::string, 4>;
+
+void ClampWindowPosition(const ImVec2& display_size, float window_padding)
+{
+  const ImVec2 position = ImGui::GetWindowPos();
+  const ImVec2 size = ImGui::GetWindowSize();
+  const float window_min_x = window_padding;
+  const float window_max_x = display_size.x - window_padding - size.x;
+  const float window_min_y = window_padding;
+  const float window_max_y = display_size.y - window_padding - size.y;
+
+  if (window_min_x > window_max_x || window_min_y > window_max_y)
+    return;
+
+  const float clamped_window_x = std::clamp(position.x, window_min_x, window_max_x);
+  const float clamped_window_y = std::clamp(position.y, window_min_y, window_max_y);
+  if (clamped_window_x != position.x || clamped_window_y != position.y)
+    ImGui::SetWindowPos(ImVec2(clamped_window_x, clamped_window_y), ImGuiCond_Always);
+}
+
+void DrawMatchmakingPlayers(const PlayerNames& names, float display_width, float window_padding)
+{
+  constexpr auto table_flags = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings;
+  if (!ImGui::BeginTable("MatchmakingPlayers", 2, table_flags))
+    return;
+
+  // Reserve the same space for each player, regardless of their name or player count.
+  // I have mainly eyeballed a reasonable amount of space on a 1080p display without
+  // it being too cramped or large in the top right corner of the emulation window
+  // P3/P4 are only shown if they are present in the player roster
+  constexpr float column_width_in_font_sizes = 8.5f;
+  const float window_spacing = 2 * window_padding + 2 * ImGui::GetStyle().WindowPadding.x;
+  const float cell_spacing = 4 * ImGui::GetStyle().CellPadding.x;
+  const float available_width = std::max(1.0f, display_width - window_spacing - cell_spacing);
+  const float column_width = std::min(column_width_in_font_sizes * ImGui::GetFontSize(), available_width / 2);
+
+  ImGui::TableSetupColumn("P1/P3", ImGuiTableColumnFlags_WidthFixed, column_width);
+  ImGui::TableSetupColumn("P2/P4", ImGuiTableColumnFlags_WidthFixed, column_width);
+
+  const int row_count = names[2].empty() && names[3].empty() ? 1 : 2;
+  const ImVec4 text_color(0.0f, 1.0f, 1.0f, 1.0f);
+  for (int row = 0; row < row_count; ++row) {
+    ImGui::TableNextRow(ImGuiTableRowFlags_None, ImGui::GetTextLineHeight());
+    for (int column = 0; column < 2; ++column) 
+    {
+      ImGui::TableSetColumnIndex(column);
+      const int player = row * 2 + column;
+
+      if (!names[player].empty()) 
+      {
+        ImGui::TextColored(text_color, "P%d: %s", player + 1, names[player].c_str());
+      }
+    }
+  }
+  ImGui::EndTable();
+}
+
+float RenderPlayerNames(const PlayerNames& names, ImVec2 position, ImGuiCond position_condition,
+                        ImGuiWindowFlags flags, float bg_alpha, float window_padding)
+{
+  ImGui::SetNextWindowPos(position, position_condition, ImVec2(1.0f, 0.0f));
+  ImGui::SetNextWindowBgAlpha(bg_alpha);
+  float occupied_height = 0.0f;
+
+  if (ImGui::Begin("MatchmakingPlayerStats", nullptr, flags)) 
+  {
+    occupied_height = ImGui::GetWindowHeight() + window_padding;
+    const ImVec2& display_size = ImGui::GetIO().DisplaySize;
+    ClampWindowPosition(display_size, window_padding);
+    DrawMatchmakingPlayers(names, display_size.x, window_padding);
+  }
+
+  ImGui::End();
+  return occupied_height;
+}
+}  // namespace
 
 PerformanceMetrics::PerformanceMetrics()
 {
@@ -161,25 +242,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
   float window_x = display_size.x - window_padding;
   float window_x_left = window_padding;
 
-  const auto clamp_window_position = [&] {
-    const ImVec2 position = ImGui::GetWindowPos();
-    const ImVec2 size = ImGui::GetWindowSize();
-    const float window_min_x = window_padding;
-    const float window_max_x = display_size.x - window_padding - size.x;
-    const float window_min_y = window_padding;
-    const float window_max_y = display_size.y - window_padding - size.y;
-
-    if (window_min_x > window_max_x || window_min_y > window_max_y)
-      return;
-
-    const float clamped_window_x = std::clamp(position.x, window_min_x, window_max_x);
-    const float clamped_window_y = std::clamp(position.y, window_min_y, window_max_y);
-    const bool window_needs_clamping =
-        (clamped_window_x != position.x) || (clamped_window_y != position.y);
-
-    if (window_needs_clamping)
-      ImGui::SetWindowPos(ImVec2(clamped_window_x, clamped_window_y), ImGuiCond_Always);
-  };
+  const auto clamp_window_position = [&] { ClampWindowPosition(display_size, window_padding); };
 
   const float min_auto_graph_width = 200.f * backbuffer_scale + 2.f * window_padding;
   const float min_auto_graph_height = 144.f * backbuffer_scale + 2.f * window_padding;
@@ -191,6 +254,20 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
 
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.f * backbuffer_scale);
+
+  PlayerNames player_names{};
+  if (Config::Get(Config::GFX_SHOW_MATCHMAKING_OPPONENT)) {
+    player_names = OSD::GetMatchmakingPlayerNames();
+  }
+
+  const bool show_player_names = std::ranges::any_of(player_names, [](const std::string& name) {
+    return !name.empty();
+  });
+
+  if (show_player_names)
+    window_y += RenderPlayerNames(player_names, ImVec2(window_x, window_y),
+                                  set_next_position_condition, imgui_flags, bg_alpha, window_padding);
+
   if (g_ActiveConfig.bShowGraphs)
   {
     // A font size of 13 is small enough to keep the tick numbers from overlapping too much.
@@ -295,13 +372,7 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
     ImGui::End();
   }
 
-  const auto player_names = Config::Get(Config::GFX_SHOW_MATCHMAKING_OPPONENT) ?
-                                OSD::GetMatchmakingPlayerNames() :
-                                std::array<std::string, 4>{};
-  const bool show_player_names =
-      std::any_of(player_names.begin(), player_names.end(),
-                  [](const std::string& name) { return !name.empty(); });
-  if (g_ActiveConfig.bShowFPS || g_ActiveConfig.bShowFTimes || show_player_names)
+  if (g_ActiveConfig.bShowFPS || g_ActiveConfig.bShowFTimes)
   {
     // P+ change: Position in the top-left corner of the screen.
     ImGui::SetNextWindowPos(ImVec2(window_x_left, window_y_left), set_next_position_condition,
@@ -317,33 +388,6 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       clamp_window_position();
       if (g_ActiveConfig.bShowFPS)
         ImGui::TextColored(ImVec4(r, g, b, 1.0f), "FPS:%7.2lf", fps);
-      if (show_player_names && ImGui::BeginTable("MatchmakingPlayers", 2,
-                                                ImGuiTableFlags_SizingFixedFit |
-                                                    ImGuiTableFlags_NoSavedSettings))
-      {
-        // Reserve the same space for each port, regardless of the current names or player count.
-        constexpr float column_width_in_font_sizes = 19.0f;
-        const float available_width = std::max(
-            1.0f, display_size.x - 2 * window_padding - 2 * ImGui::GetStyle().WindowPadding.x -
-                      4 * ImGui::GetStyle().CellPadding.x);
-        const float column_width =
-            std::min(column_width_in_font_sizes * ImGui::GetFontSize(), available_width / 2);
-        ImGui::TableSetupColumn("P1/P2", ImGuiTableColumnFlags_WidthFixed, column_width);
-        ImGui::TableSetupColumn("P3/P4", ImGuiTableColumnFlags_WidthFixed, column_width);
-        for (int row = 0; row < 2; ++row)
-        {
-          ImGui::TableNextRow(ImGuiTableRowFlags_None, ImGui::GetTextLineHeight());
-          for (int column = 0; column < 2; ++column)
-          {
-            ImGui::TableSetColumnIndex(column);
-            const int player = row + column * 2;
-            if (!player_names[player].empty())
-              ImGui::TextColored(ImVec4(r, g, b, 1.0f), "P%d: %s", player + 1,
-                                 player_names[player].c_str());
-          }
-        }
-        ImGui::EndTable();
-      }
       if (g_ActiveConfig.bShowFTimes)
       {
         ImGui::TextColored(ImVec4(r, g, b, 1.0f), "dt:%6.2lfms",
