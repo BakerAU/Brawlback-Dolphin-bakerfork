@@ -433,29 +433,6 @@ ParseResult ParseTicket(const picojson::value& root)
 
 namespace
 {
-std::string LimitPlayerNameLength(std::string_view name)
-{
-  std::size_t code_points = 0;
-
-  for (std::size_t i = 0; i < name.size(); ++i)
-  {
-    const auto byte = static_cast<unsigned char>(name[i]);
-
-    // 0xc0 and 0x80 are the two high bits of a UTF-8 continuation byte.
-    // If the byte is not a continuation byte, it is the start of a new code point.
-
-    if ((byte & 0xc0) != 0x80)
-    {
-      if (code_points == MAX_PLAYER_NAME_CODE_POINTS)
-        return std::string{name.substr(0, i)};
-      
-      code_points++;
-    }
-  }
-
-  return std::string{name};
-}
-
 std::array<std::string, 4> CollectPlayerNames(const picojson::array& players)
 {
   std::array<std::string, 4> names;
@@ -465,7 +442,7 @@ std::array<std::string, 4> CollectPlayerNames(const picojson::array& players)
     const double seat = fields.at("seat").get<double>();
     const auto names_index = static_cast<std::size_t>(seat) - 1;
 
-    names[names_index] = LimitPlayerNameLength(fields.at("display_name").get<std::string>());
+    names[names_index] = fields.at("display_name").get<std::string>();
   }
 
   return names;

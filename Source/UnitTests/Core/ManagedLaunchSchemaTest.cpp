@@ -20,15 +20,6 @@ picojson::value Parse(const std::string& json)
   return value;
 }
 
-picojson::object& PlayerAt(picojson::value& ticket, std::size_t index)
-{
-  return ticket.get<picojson::object>()
-      .at("players")
-      .get<picojson::array>()
-      .at(index)
-      .get<picojson::object>();
-}
-
 constexpr const char* VALID_TICKET = R"json({
   "schema_version": 1,
   "mode": "netplay",
@@ -175,35 +166,6 @@ TEST(ManagedLaunchSchema, UnoccupiedPlayerSeatsAreEmpty)
   EXPECT_TRUE(names[1].empty());
   EXPECT_TRUE(names[2].empty());
   EXPECT_TRUE(names[3].empty());
-}
-
-TEST(ManagedLaunchSchema, PlayerNamesAreLimitedTo16Characters)
-{
-  picojson::value root = Parse(VALID_TICKET);
-  PlayerAt(root, 0)["display_name"] = picojson::value{std::string{"12345678901234567"}};
-
-  const auto parsed = ParseTicket(root);
-  ASSERT_TRUE(parsed) << parsed.error;
-  EXPECT_EQ(parsed.ticket->GetPlayerNames()[0], "1234567890123456");
-}
-
-TEST(ManagedLaunchSchema, PlayerNameLimitPreservesUtf8Characters)
-{
-  picojson::value root = Parse(VALID_TICKET);
-  const std::string unicode_character = "\xe3\x81\x82";
-  std::string long_name;
-
-  for (std::size_t i = 0; i < MAX_PLAYER_NAME_CODE_POINTS + 1; ++i)
-  {
-    long_name += unicode_character;
-  }
-
-  PlayerAt(root, 0)["display_name"] = picojson::value{long_name};
-
-  const auto parsed = ParseTicket(root);
-  ASSERT_TRUE(parsed) << parsed.error;
-  EXPECT_EQ(parsed.ticket->GetPlayerNames()[0],
-            long_name.substr(0, MAX_PLAYER_NAME_CODE_POINTS * unicode_character.size()));
 }
 
 TEST(ManagedLaunchSchema, AcceptsConfigDrivenLauncherFields)
