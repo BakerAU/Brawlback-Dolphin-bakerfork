@@ -25,6 +25,7 @@ public:
   void AppendChat(std::string message, Color color);
   void SendChatMessage();
   void Activate();
+  void DismissInput();
   void Collapse();
   void Expand();
 
