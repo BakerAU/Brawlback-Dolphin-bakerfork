@@ -164,11 +164,6 @@ void NetPlayChatUI::Display()
       m_input_active.store(ImGui::IsItemActive(), std::memory_order_release);
       if (submitted)
         SendChatMessage();
-      else if (ImGui::IsKeyPressed(ImGuiKey_Escape))
-      {
-        m_input_open = false;
-        m_input_active.store(false, std::memory_order_release);
-      }
 
       ImGui::PopItemWidth();
       ImGui::PopStyleVar(2);
@@ -217,6 +212,11 @@ void NetPlayChatUI::Activate()
 void NetPlayChatUI::Collapse()
 {
   Config::SetCurrent(Config::GFX_SHOW_NETPLAY_MESSAGES, false);
+  m_close_input.store(true, std::memory_order_release);
+}
+
+void NetPlayChatUI::DismissInput()
+{
   m_close_input.store(true, std::memory_order_release);
 }
 

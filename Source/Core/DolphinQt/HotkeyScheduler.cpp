@@ -220,7 +220,10 @@ void HotkeyScheduler::Run()
       {
         const auto now = std::chrono::steady_clock::now();
         if (!stop_hold_start)
+        {
           stop_hold_start = now;
+          emit DismissChatInput();
+        }
         if (!stop_fired && now - *stop_hold_start >= std::chrono::seconds(1))
         {
           stop_fired = true;
