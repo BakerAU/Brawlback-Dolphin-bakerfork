@@ -3689,14 +3689,12 @@ void NetPlay_Enable(NetPlayClient* const np)
 {
   std::lock_guard lk(crit_netplay_client);
   netplay_client = np;
-  OSD::SetMatchmakingGameActive(true);
 }
 
 void NetPlay_Disable()
 {
   std::lock_guard lk(crit_netplay_client);
   netplay_client = nullptr;
-  OSD::SetMatchmakingGameActive(false);
 }
 }  // namespace NetPlay
 

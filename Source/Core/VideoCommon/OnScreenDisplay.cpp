@@ -57,7 +57,6 @@ static std::multimap<MessageType, Message> s_messages;
 static std::mutex s_messages_mutex;
 static std::mutex s_opponents_mutex;
 static std::array<std::string, 4> s_player_names;
-static bool s_matchmaking_game_active = false;
 
 void SetMatchmakingPlayerNames(std::array<std::string, 4> names)
 {
@@ -65,16 +64,10 @@ void SetMatchmakingPlayerNames(std::array<std::string, 4> names)
   s_player_names = std::move(names);
 }
 
-void SetMatchmakingGameActive(bool active)
-{
-  std::lock_guard lock{s_opponents_mutex};
-  s_matchmaking_game_active = active;
-}
-
 std::array<std::string, 4> GetMatchmakingPlayerNames()
 {
   std::lock_guard lock{s_opponents_mutex};
-  return s_matchmaking_game_active ? s_player_names : std::array<std::string, 4>{};
+  return s_player_names;
 }
 
 static ImVec4 ARGBToImVec4(const u32 argb)

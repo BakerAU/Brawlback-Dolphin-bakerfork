@@ -54,7 +54,6 @@ void ClearMessages();
 
 // Matchmaking names are set by the UI thread and read by the video thread.
 void SetMatchmakingPlayerNames(std::array<std::string, 4> names);
-void SetMatchmakingGameActive(bool active);
 std::array<std::string, 4> GetMatchmakingPlayerNames();
 
 void SetObscuredPixelsLeft(int width);
