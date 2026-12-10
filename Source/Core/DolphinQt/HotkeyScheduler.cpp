@@ -4,7 +4,9 @@
 #include "DolphinQt/HotkeyScheduler.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <optional>
 #include <thread>
 
 #include <fmt/format.h>
@@ -172,6 +174,8 @@ static void HandleFrameStepHotkeys()
 void HotkeyScheduler::Run()
 {
   Common::SetCurrentThreadName("HotkeyScheduler");
+  std::optional<std::chrono::steady_clock::time_point> stop_hold_start;
+  bool stop_fired = false;
 
   while (!m_stop_requested.IsSet())
   {
@@ -200,14 +204,37 @@ void HotkeyScheduler::Run()
 
       HotkeyManagerEmu::GetStatus(true);
 
+      // Adding a 1s long press for the stop hotkey to avoid accidental window closes
+      // when users are attempting to close chat. The root cause of this is that
+      // both the main window and the chat window both listen for the stop hotkey.
+      // Alternatively, the chat window could consume the stop hotkey, but that's
+      // a bit more complicated than this approach and should be better for users
+      // in the short term.
+
+      if (!IsHotkey(HK_STOP, true))
+      {
+        stop_hold_start.reset();
+        stop_fired = false;
+      }
+      else
+      {
+        const auto now = std::chrono::steady_clock::now();
+        if (!stop_hold_start)
+          stop_hold_start = now;
+        if (!stop_fired && now - *stop_hold_start >= std::chrono::seconds(1))
+        {
+          stop_fired = true;
+          if (NetPlay::IsNetPlayRunning() || !Core::IsUninitialized(system))
+            emit StopHotkey();
+        }
+      }
+
       // Emulator hotkeys can alter state or pacing independently on each peer. During NetPlay,
       // retain host-only controls plus the explicit session-stop shortcut.
       if (NetPlay::IsNetPlayRunning())
       {
         if (IsHotkey(HK_ACTIVATE_CHAT))
           emit ActivateChat();
-        if (IsHotkey(HK_STOP))
-          emit StopHotkey();
         if (IsHotkey(HK_FULLSCREEN))
         {
           emit FullScreenHotkey();
@@ -267,10 +294,6 @@ void HotkeyScheduler::Run()
       // Pause and Unpause
       if (IsHotkey(HK_PLAY_PAUSE))
         emit TogglePauseHotkey();
-
-      // Stop
-      if (IsHotkey(HK_STOP))
-        emit StopHotkey();
 
       // Reset
       if (IsHotkey(HK_RESET))
