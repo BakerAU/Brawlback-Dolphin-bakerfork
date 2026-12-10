@@ -106,7 +106,7 @@ public:
   void EndRollbackBatchExecution();
   void NotePreprocessedXfbClear();
   void NotePreprocessedCopyDestination(u32 address) { m_new_efb_copies.SetDestination(address); }
-  void NotePreprocessedTextureCopy();
+  void NotePreprocessedTextureCopy() { m_new_efb_copies.NoteCopy(); }
   bool NoteExecutedXfbClear();
   bool IsRollbackBatchExecutionActive() const
   {
