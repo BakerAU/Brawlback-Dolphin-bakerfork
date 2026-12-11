@@ -34,7 +34,6 @@ jobs:
           arch: x64
 
       - name: Cache compiler outputs
-        id: compiler-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -63,20 +62,12 @@ jobs:
           -DENABLE_TESTS=ON
 
       - name: Build unit tests
-        id: build-tests
         run: cmake --build build --target tests --parallel 4
 
       - name: Run unit tests
         env:
           GTEST_OUTPUT: xml:${{ github.workspace }}/build/unit-tests.xml
         run: ctest --test-dir build/Source/UnitTests --output-on-failure --no-tests=error
-
-      - name: Save compiler cache
-        if: always() && steps.build-tests.outcome == 'success' && steps.compiler-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: Windows-sccache-v1-${{ runner.arch }}-${{ github.sha }}
 
       - name: Summarize unit tests
         if: always()
