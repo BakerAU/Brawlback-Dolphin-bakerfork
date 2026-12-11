@@ -14,7 +14,10 @@ def main():
         cases = [case for case in root.iter("testcase") if case.get("status") != "notrun"]
         failed = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
         skipped = [case for case in cases if case.find("skipped") is not None and case not in failed]
+        # ctest doesn't really have a concept of "passed" tests, which has always bugged me.
+        # We gotta calculate it by subtracting the failed and skipped tests from the total number of test cases.
         passed = len(cases) - len(failed) - len(skipped)
+
 
         lines.extend([
             "| 🏃 Runs | ✅ Passed | ❌ Failed | ⏭️ Skipped |",
@@ -30,7 +33,6 @@ def main():
 
     summary = "\n".join(lines) + "\n"
     sys.stdout.reconfigure(encoding="utf-8")
-    print(summary)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         output.write(summary)
 
