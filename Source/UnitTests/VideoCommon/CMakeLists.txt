@@ -1,1 +1,2 @@
+add_dolphin_test(NewEfbCopyTrackerTest NewEfbCopyTrackerTest.cpp)
 add_dolphin_test(VertexLoaderTest VertexLoaderTest.cpp)

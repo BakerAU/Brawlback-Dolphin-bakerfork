@@ -882,11 +882,16 @@ void LoadBPRegPreprocess(u8 reg, u32 value, int cycles_into_future)
   case BPMEM_PE_TOKEN_INT_ID:  // Pixel Engine Interrupt Token ID
     system.GetPixelEngine().SetToken(newval & 0xffff, true, cycles_into_future);
     break;
+  case BPMEM_EFB_ADDR:
+    system.GetFifo().NotePreprocessedCopyDestination(newval << 5);
+    break;
   case BPMEM_TRIGGER_EFB_COPY:
   {
     const UPE_Copy pe_copy{.Hex = newval};
     if (pe_copy.copy_to_xfb == 1 && pe_copy.clear == 1)
       system.GetFifo().NotePreprocessedXfbClear();
+    else if (pe_copy.copy_to_xfb == 0)
+      system.GetFifo().NotePreprocessedTextureCopy();
     break;
   }
   }

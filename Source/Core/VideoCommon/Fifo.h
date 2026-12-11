@@ -18,6 +18,8 @@
 #include "Common/Flag.h"
 #include "Common/Functional.h"
 
+#include "VideoCommon/NewEfbCopyTracker.h"
+
 class PointerWrap;
 
 namespace Core
@@ -103,6 +105,8 @@ public:
   bool BeginRollbackBatchExecution(bool allow_fast_drain = false);
   void EndRollbackBatchExecution();
   void NotePreprocessedXfbClear();
+  void NotePreprocessedCopyDestination(u32 address) { m_new_efb_copies.SetDestination(address); }
+  void NotePreprocessedTextureCopy() { m_new_efb_copies.NoteCopy(); }
   bool NoteExecutedXfbClear();
   bool IsRollbackBatchExecutionActive() const
   {
@@ -150,6 +154,7 @@ private:
   std::atomic<u64> m_pp_xfb_clear_count{0};
   std::atomic<u64> m_gpu_xfb_clear_count{0};
   std::atomic<u64> m_rollback_drain_target_xfb_clear{0};
+  NewEfbCopyTracker m_new_efb_copies;  // fed by the preprocessor
   bool m_rollback_aborted_live_frame = false;
   std::vector<u8> m_rollback_fifo_tail;
   bool m_rollback_fifo_restore_pending = false;
