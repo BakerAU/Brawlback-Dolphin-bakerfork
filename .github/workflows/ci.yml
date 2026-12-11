@@ -100,10 +100,12 @@ jobs:
         submodules: recursive
         fetch-depth: 0
         fetch-tags: true
+  
     - name: Set up MSVC
       uses: ilammy/msvc-dev-cmd@v1.13.0
       with:
         arch: x64
+  
     - name: Restore Windows compiler cache
       id: windows-compiler-cache
       uses: actions/cache/restore@v4
@@ -111,10 +113,12 @@ jobs:
         path: ${{ env.SCCACHE_DIR }}
         key: Windows-sccache-v1-${{ runner.arch }}-tests-${{ github.sha }}
         restore-keys: Windows-sccache-v1-${{ runner.arch }}-
+  
     - name: Set up sccache
       uses: mozilla-actions/sccache-action@v0.0.11
       with:
         version: v0.16.0
+  
     - name: Configure CMake
       run: >-
         cmake -S . -B build -G Ninja
@@ -130,22 +134,31 @@ jobs:
         -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
         -DENABLE_TESTS=ON
+  
     - name: Build unit tests
       id: build-tests
       run: cmake --build build --config Release --target tests --parallel 4
+
     - name: Run unit tests
       env:
         GTEST_OUTPUT: xml:${{ github.workspace }}/build/unit-tests.xml
       run: ctest --test-dir build/Source/UnitTests --output-on-failure --no-tests=error
+
+    # I made the choice to always save the cache, even on fail. I think it's still better to have
+    # a faster build next time, even if it failed last time. There may be some cases where we want
+    # to stop this in future, but I think that should happen after PRs have a required unit test
+    # gate they need to pass to avoid test fails appearing in the main branch
     - name: Save Windows compiler cache
       if: always() && steps.build-tests.outcome == 'success' && steps.windows-compiler-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ${{ env.SCCACHE_DIR }}
         key: Windows-sccache-v1-${{ runner.arch }}-tests-${{ github.sha }}
+
     - name: Summarize unit tests
       if: always()
       run: python .github/workflows/scripts/summarize-unit-tests.py build/unit-tests.xml
+
     - name: Upload unit test report
       if: always()
       uses: actions/upload-artifact@v4
