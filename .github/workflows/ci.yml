@@ -144,7 +144,7 @@ jobs:
         GTEST_OUTPUT: xml:${{ github.workspace }}/build/unit-tests.xml
       run: ctest --test-dir build/Source/UnitTests --output-on-failure --no-tests=error
 
-    # I made the choice to always save the cache, even on fail. I think it's still better to have
+    # I made the choice to always save the cache, even on failed tests. I think it's still better to have
     # a faster build next time, even if it failed last time. There may be some cases where we want
     # to stop this in future, but I think that should happen after PRs have a required unit test
     # gate they need to pass to avoid test fails appearing in the main branch
