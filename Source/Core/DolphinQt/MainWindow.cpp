@@ -156,6 +156,7 @@
 #include "UICommon/UICommon.h"
 
 #include "VideoCommon/NetPlayChatUI.h"
+#include "VideoCommon/OnScreenDisplay.h"
 
 #ifdef HAVE_XRANDR
 #include "UICommon/X11Utils.h"
@@ -2111,6 +2112,7 @@ void MainWindow::StartManagedNetPlay()
   File::Delete(ticket_path);
 
   const picojson::object& ticket = parsed_ticket.ticket->GetFields();
+  m_managed_session->osd_player_names = parsed_ticket.ticket->GetPlayerNames();
   const auto read_string = [&ticket](const char* name) -> std::optional<std::string> {
     const auto it = ticket.find(name);
     if (it == ticket.end() || !it->second.is<std::string>())
@@ -3342,6 +3344,9 @@ bool MainWindow::NetPlayJoin()
     return false;
   }
 
+  if (is_managed)
+    OSD::SetMatchmakingPlayerNames(m_managed_session->osd_player_names);
+
   // Publish this client's GekkoNet input-delay setting. Managed matchmaking has already negotiated
   // one preset for the session; legacy fixed-delay NetPlay remains independent of this value.
   Settings::Instance().GetNetPlayClient()->AdjustPlayerPadBufferSize(
@@ -3411,6 +3416,7 @@ bool MainWindow::NetPlayHost(const UICommon::GameFile& game)
 
 void MainWindow::NetPlayQuit()
 {
+  OSD::SetMatchmakingPlayerNames({});
   Settings::Instance().ResetNetPlayClient();
   Settings::Instance().ResetNetPlayServer();
 #ifdef USE_DISCORD_PRESENCE

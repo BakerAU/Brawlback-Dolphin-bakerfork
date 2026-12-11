@@ -44,6 +44,7 @@ private:
 
   // Netplay
   ConfigBool* m_show_ping;
+  ConfigBool* m_show_opponent;
   ConfigBool* m_show_chat;
 
   // Debug

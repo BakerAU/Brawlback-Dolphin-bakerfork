@@ -132,6 +132,42 @@ TEST(ManagedLaunchSchema, AcceptsCanonicalNetplayTicket)
   EXPECT_TRUE(result) << result.error;
 }
 
+TEST(ManagedLaunchSchema, PlayerNamesFollowSeats)
+{
+  picojson::value root = Parse(VALID_TICKET);
+  auto& ticket = root.get<picojson::object>();
+  ticket["players"] = Parse(R"json([
+    {"player_id":"player-three", "display_name":"Player Three", "seat":3,
+     "controller_type":"gamecube", "controller_tag":"", "controller_profile":""},
+    {"player_id":"player-one", "display_name":"Player One", "seat":1,
+     "controller_type":"gamecube", "controller_tag":"", "controller_profile":""},
+    {"player_id":"player-four", "display_name":"Player Four", "seat":4,
+     "controller_type":"gamecube", "controller_tag":"", "controller_profile":""},
+    {"player_id":"player-two", "display_name":"Player Two", "seat":2,
+     "controller_type":"gamecube", "controller_tag":"", "controller_profile":""}
+  ])json");
+  ticket["test_solo"] = picojson::value{false};
+
+  const auto parsed = ParseTicket(root);
+  ASSERT_TRUE(parsed) << parsed.error;
+  const auto names = parsed.ticket->GetPlayerNames();
+  EXPECT_EQ(names[0], "Player One");
+  EXPECT_EQ(names[1], "Player Two");
+  EXPECT_EQ(names[2], "Player Three");
+  EXPECT_EQ(names[3], "Player Four");
+}
+
+TEST(ManagedLaunchSchema, UnoccupiedPlayerSeatsAreEmpty)
+{
+  const auto parsed = ParseTicket(Parse(VALID_TICKET));
+  ASSERT_TRUE(parsed) << parsed.error;
+  const auto names = parsed.ticket->GetPlayerNames();
+  EXPECT_EQ(names[0], "Player One");
+  EXPECT_TRUE(names[1].empty());
+  EXPECT_TRUE(names[2].empty());
+  EXPECT_TRUE(names[3].empty());
+}
+
 TEST(ManagedLaunchSchema, AcceptsConfigDrivenLauncherFields)
 {
   picojson::value launcher = Parse(VALID_TICKET);

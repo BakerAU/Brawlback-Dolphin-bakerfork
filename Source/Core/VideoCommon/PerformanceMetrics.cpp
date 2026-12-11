@@ -4,6 +4,8 @@
 #include "VideoCommon/PerformanceMetrics.h"
 
 #include <algorithm>
+#include <array>
+#include <string>
 
 #include <imgui.h>
 #include <implot.h>
@@ -11,6 +13,7 @@
 #include "Common/HookableEvent.h"
 #include "Core/Config/GraphicsSettings.h"
 #include "Core/Core.h"
+#include "VideoCommon/OnScreenDisplay.h"
 #include "VideoCommon/VideoConfig.h"
 
 PerformanceMetrics::PerformanceMetrics()
@@ -190,6 +193,57 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
 
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.f * backbuffer_scale);
+
+  std::array<std::string, 4> player_names{};
+  if (Config::Get(Config::GFX_SHOW_MATCHMAKING_OPPONENT))
+    player_names = OSD::GetMatchmakingPlayerNames();
+
+  const bool show_player_names = std::ranges::any_of(player_names, [](const std::string& name) {
+    return !name.empty();
+  });
+
+  if (show_player_names)
+  {
+    ImGui::SetNextWindowPos(ImVec2(window_x, window_y), set_next_position_condition,
+                            ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(bg_alpha);
+
+    if (ImGui::Begin("MatchmakingPlayerStats", nullptr, imgui_flags))
+    {
+      window_y += ImGui::GetWindowHeight() + window_padding;
+      clamp_window_position();
+
+      constexpr auto table_flags = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings;
+      if (ImGui::BeginTable("MatchmakingPlayers", 2, table_flags))
+      {
+        // Reserve the same space for each player, regardless of name or player count.
+        // I have mainly eyeballed a reasonable amount of space on a 1080p display without
+        // it being too cramped or large in the top right corner of the emulation window
+        // P3/P4 are only shown if they are present in the player roster
+        constexpr float column_width_in_font_sizes = 8.5f;
+        const float column_width = column_width_in_font_sizes * ImGui::GetFontSize();
+        ImGui::TableSetupColumn("P1/P3", ImGuiTableColumnFlags_WidthFixed, column_width);
+        ImGui::TableSetupColumn("P2/P4", ImGuiTableColumnFlags_WidthFixed, column_width);
+
+        const int row_count = player_names[2].empty() && player_names[3].empty() ? 1 : 2;
+        const ImVec4 text_color(0.0f, 1.0f, 1.0f, 1.0f);
+        for (int row = 0; row < row_count; ++row)
+        {
+          ImGui::TableNextRow(ImGuiTableRowFlags_None, ImGui::GetTextLineHeight());
+          for (int column = 0; column < 2; ++column)
+          {
+            ImGui::TableSetColumnIndex(column);
+            const int player = row * 2 + column;
+            if (!player_names[player].empty())
+              ImGui::TextColored(text_color, "P%d: %s", player + 1, player_names[player].c_str());
+          }
+        }
+        ImGui::EndTable();
+      }
+    }
+    ImGui::End();
+  }
+
   if (g_ActiveConfig.bShowGraphs)
   {
     // A font size of 13 is small enough to keep the tick numbers from overlapping too much.

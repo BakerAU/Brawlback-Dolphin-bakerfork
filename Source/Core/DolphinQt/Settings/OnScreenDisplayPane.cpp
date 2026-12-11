@@ -90,10 +90,13 @@ void OnScreenDisplayPane::CreateLayout()
   netplay_box->setLayout(netplay_layout);
 
   m_show_ping = new ConfigBool(tr("Show NetPlay Ping"), Config::GFX_SHOW_NETPLAY_PING);
+  m_show_opponent =
+      new ConfigBool(tr("Show Matchmaking Players"), Config::GFX_SHOW_MATCHMAKING_OPPONENT);
   m_show_chat = new ConfigBool(tr("Show NetPlay Chat"), Config::GFX_SHOW_NETPLAY_MESSAGES);
 
   netplay_layout->addWidget(m_show_ping, 0, 0);
   netplay_layout->addWidget(m_show_chat, 0, 1);
+  netplay_layout->addWidget(m_show_opponent, 1, 0);
 
   // Debug
   auto* debug_box = new QGroupBox(tr("Debug"));
@@ -196,6 +199,9 @@ void OnScreenDisplayPane::AddDescriptions()
   static const char TR_SHOW_NETPLAY_PING_DESCRIPTION[] = QT_TR_NOOP(
       "Shows the player's maximum ping while playing on "
       "NetPlay.<br><br><dolphin_emphasis>If unsure, leave this unchecked.</dolphin_emphasis>");
+  static const char TR_SHOW_MATCHMAKING_OPPONENT_DESCRIPTION[] =
+      QT_TR_NOOP("Shows player names and ports during a matchmaking game."
+                 "<br><br><dolphin_emphasis>If unsure, leave this checked.</dolphin_emphasis>");
   static const char TR_SHOW_NETPLAY_MESSAGES_DESCRIPTION[] =
       QT_TR_NOOP("Shows chat messages, buffer changes, and desync alerts "
                  "while playing NetPlay.<br><br><dolphin_emphasis>If unsure, leave "
@@ -248,6 +254,7 @@ void OnScreenDisplayPane::AddDescriptions()
   m_speed_colors->SetDescription(tr(TR_SHOW_SPEED_COLORS_DESCRIPTION));
 
   m_show_ping->SetDescription(tr(TR_SHOW_NETPLAY_PING_DESCRIPTION));
+  m_show_opponent->SetDescription(tr(TR_SHOW_MATCHMAKING_OPPONENT_DESCRIPTION));
   m_show_chat->SetDescription(tr(TR_SHOW_NETPLAY_MESSAGES_DESCRIPTION));
 
   m_movie_window->SetDescription(tr(TR_MOVIE_WINDOW_DESCRIPTION));

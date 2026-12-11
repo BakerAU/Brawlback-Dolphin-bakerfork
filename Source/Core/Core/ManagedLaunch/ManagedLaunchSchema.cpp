@@ -4,6 +4,7 @@
 #include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <initializer_list>
@@ -428,6 +429,32 @@ ParseResult ParseTicket(const picojson::value& root)
   if (!validation)
     return {.ticket = std::nullopt, .error = validation.error};
   return {.ticket = Ticket{root.get<picojson::object>()}, .error = {}};
+}
+
+namespace
+{
+std::array<std::string, 4> CollectPlayerNames(const picojson::array& players)
+{
+  std::array<std::string, 4> names;
+  for (const auto& player : players)
+  {
+    const auto& fields = player.get<picojson::object>();
+    const double seat = fields.at("seat").get<double>();
+    const auto names_index = static_cast<std::size_t>(seat) - 1;
+
+    names[names_index] = fields.at("display_name").get<std::string>();
+  }
+
+  return names;
+}
+}  // namespace
+
+std::array<std::string, 4> Ticket::GetPlayerNames() const
+{
+  if (m_fields.at("mode").get<std::string>() != "netplay")
+    return {};
+
+  return CollectPlayerNames(m_fields.at("players").get<picojson::array>());
 }
 
 std::string NormalizedSummary(const picojson::value& root)

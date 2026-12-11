@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <string>
 #include <optional>
 #include <utility>
@@ -25,6 +26,7 @@ class Ticket final
 {
 public:
   const picojson::object& GetFields() const { return m_fields; }
+  std::array<std::string, 4> GetPlayerNames() const;
 
 private:
   friend struct ParseResult;

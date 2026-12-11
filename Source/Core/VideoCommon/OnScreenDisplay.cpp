@@ -55,6 +55,20 @@ struct Message
 };
 static std::multimap<MessageType, Message> s_messages;
 static std::mutex s_messages_mutex;
+static std::mutex s_opponents_mutex;
+static std::array<std::string, 4> s_player_names;
+
+void SetMatchmakingPlayerNames(std::array<std::string, 4> names)
+{
+  std::lock_guard lock{s_opponents_mutex};
+  s_player_names = std::move(names);
+}
+
+std::array<std::string, 4> GetMatchmakingPlayerNames()
+{
+  std::lock_guard lock{s_opponents_mutex};
+  return s_player_names;
+}
 
 static ImVec4 ARGBToImVec4(const u32 argb)
 {
