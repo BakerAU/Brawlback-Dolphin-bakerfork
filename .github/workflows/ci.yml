@@ -2,11 +2,9 @@ name: Brawlback Dolphin Builder
 run-name: nightly (${{ github.sha }})
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - master
-      - unit-test-workflow
 
 permissions:
   contents: read
@@ -35,8 +33,7 @@ jobs:
       with:
         arch: x64
     - name: Cache Windows compiler outputs
-      id: windows-compiler-cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache@v4
       with:
         path: ${{ env.SCCACHE_DIR }}
         key: Windows-sccache-v1-${{ runner.arch }}-${{ github.sha }}
@@ -61,7 +58,6 @@ jobs:
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
         "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=${{ github.workspace }}/Binary/x64"
     - name: Build
-      id: windows-build
       run: cmake --build build --config Release --parallel 4
     - name: Verify Build Artifact
       shell: pwsh
@@ -89,28 +85,6 @@ jobs:
           build/uploads/Brawlback-Dolphin-Windows-x86_64.zip
         compression-level: 0
         if-no-files-found: error
-    - name: Build unit tests
-      run: cmake --build build --config Release --target tests --parallel 4
-    - name: Run unit tests
-      env:
-        GTEST_OUTPUT: xml:${{ github.workspace }}/build/unit-tests.xml
-      run: ctest --test-dir build/Source/UnitTests --output-on-failure --no-tests=error
-    - name: Save Windows compiler cache
-      if: always() && steps.windows-build.outcome == 'success' && steps.windows-compiler-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
-      with:
-        path: ${{ env.SCCACHE_DIR }}
-        key: Windows-sccache-v1-${{ runner.arch }}-${{ github.sha }}
-    - name: Summarize unit tests
-      if: always()
-      run: python .github/workflows/scripts/summarize-unit-tests.py build/unit-tests.xml
-    - name: Upload unit test report
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: nightly-windows-msvc-unit-test-report
-        path: build/unit-tests.xml
-        if-no-files-found: warn
 
   unit_tests_windows:
     name: Windows Unit Tests
