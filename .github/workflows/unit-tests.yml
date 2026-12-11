@@ -1,0 +1,82 @@
+name: Unit tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit_tests:
+    name: Windows MSVC unit tests
+    runs-on: windows-latest
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 2G
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1.13.0
+        with:
+          arch: x64
+
+      - name: Cache compiler outputs
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: Windows-sccache-v1-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: Windows-sccache-v1-${{ runner.arch }}-
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.16.0
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja
+          "-DCMAKE_TOOLCHAIN_FILE=CMake/DolphinToolchain.cmake"
+          -DARCH=x86_64
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=cl
+          -DCMAKE_CXX_COMPILER=cl
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+          "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+          -DENABLE_TESTS=ON
+
+      - name: Build unit tests
+        run: cmake --build build --target tests --parallel 4
+
+      - name: Run unit tests
+        env:
+          GTEST_OUTPUT: xml:${{ github.workspace }}/build/unit-tests.xml
+        run: ctest --test-dir build/Source/UnitTests --output-on-failure --no-tests=error
+
+      - name: Summarize unit tests
+        if: always()
+        run: python .github/workflows/scripts/summarize-unit-tests.py build/unit-tests.xml
+
+      - name: Upload unit test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msvc-unit-test-report
+          path: build/unit-tests.xml
+          if-no-files-found: warn
