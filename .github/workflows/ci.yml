@@ -107,14 +107,23 @@ jobs:
 
       - name: Install Packages
         env:
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          CCACHE_VERSION: "4.14"
+          CCACHE_SHA256: "353a81ea8680d93387102cfde288ebed381a54272cfdc18224f241add6332b39"
           HOMEBREW_NO_ANALYTICS: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
-          brew install gnu-sed
-          if ! brew install ccache ninja libspng; then
-            brew update
-            brew install ccache ninja libspng
-          fi
+          brew install gnu-sed ninja
+
+          archive="$RUNNER_TEMP/ccache-$CCACHE_VERSION-darwin.tar.gz"
+          curl --fail --location --retry 3 \
+            --output "$archive" \
+            "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/ccache-$CCACHE_VERSION-darwin.tar.gz"
+          echo "$CCACHE_SHA256  $archive" | shasum -a 256 --check
+
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
+          "$RUNNER_TEMP/ccache-$CCACHE_VERSION-darwin/install.sh" --prefix "$HOME/.local"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ccache" --version
 
       - name: Cache Dependencies
         id: cache-deps
