@@ -268,6 +268,30 @@ TEST(ManagedLaunchSchema, FormattedLogShowsTicketAndRedactsRendezvousToken)
   EXPECT_EQ(logged.at("rendezvous_token").get<std::string>(), "<redacted>");
 }
 
+TEST(ManagedLaunchSchema, MetalIsOnlyAcceptedOnMacOS)
+{
+#ifdef __APPLE__
+  constexpr bool has_metal = true;
+#else
+  constexpr bool has_metal = false;
+#endif
+  EXPECT_EQ(IsManagedVideoBackend("Metal"), has_metal);
+  // Older clients send D3D on a Mac, so it has to keep working there.
+  EXPECT_TRUE(IsManagedVideoBackend("D3D"));
+  EXPECT_FALSE(IsManagedVideoBackend("metal"));
+  EXPECT_FALSE(IsManagedVideoBackend("Software Renderer"));
+
+  for (const char* fixture : {VALID_TICKET, VALID_OFFLINE_TICKET, VALID_REPLAY_TICKET})
+  {
+    picojson::value ticket = Parse(fixture);
+    ticket.get<picojson::object>()["video_backend"] = picojson::value{std::string{"Metal"}};
+    EXPECT_EQ(static_cast<bool>(ValidateTicket(ticket)), has_metal);
+
+    ticket.get<picojson::object>()["video_backend"] = picojson::value{std::string{"Null"}};
+    EXPECT_FALSE(ValidateTicket(ticket));
+  }
+}
+
 TEST(ManagedLaunchSchema, RejectsMissingVersionAndUnknownFields)
 {
   EXPECT_FALSE(ValidateTicket(Parse(R"json({"mode":"netplay"})json")));

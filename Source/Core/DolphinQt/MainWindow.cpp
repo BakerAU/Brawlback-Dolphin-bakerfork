@@ -2193,8 +2193,7 @@ void MainWindow::StartManagedNetPlay()
 
   if (aspect_ratio < 0.0 || aspect_ratio > 5.0 || internal_resolution < 1.0 ||
       internal_resolution > 12.0 ||
-      (selected_video_backend != "D3D" && selected_video_backend != "D3D12" &&
-       selected_video_backend != "Vulkan" && selected_video_backend != "OGL"))
+      !Core::ManagedLaunch::IsManagedVideoBackend(selected_video_backend))
   {
     FailManagedSession("The managed graphics settings are invalid");
     return;

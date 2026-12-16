@@ -5,6 +5,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 #include <optional>
 #include <utility>
 
@@ -43,6 +44,12 @@ struct ParseResult
 
   explicit operator bool() const { return ticket.has_value(); }
 };
+
+// Whether a ticket may ask for this renderer. Metal is only built on macOS, so other builds turn it
+// down instead of quietly using something else. D3D and D3D12 stay allowed everywhere because older
+// clients send "D3D" on a Mac and pass Metal on the command line, and Dolphin skips a renderer it
+// doesn't have.
+bool IsManagedVideoBackend(std::string_view video_backend);
 
 ValidationResult ValidateTicket(const picojson::value& root);
 ParseResult ParseTicket(const picojson::value& root);
