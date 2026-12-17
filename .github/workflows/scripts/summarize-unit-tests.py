@@ -6,7 +6,8 @@ from pathlib import Path
 
 def main():
     report = Path(sys.argv[1])
-    lines = ["## Windows MSVC unit tests", ""]
+    platform = os.environ.get("RUNNER_OS", "")
+    lines = [f"## {platform + ' ' if platform else ''}unit tests", ""]
     if not report.is_file():
         lines.append("No test report was generated. Check the build and test logs.")
     else:
