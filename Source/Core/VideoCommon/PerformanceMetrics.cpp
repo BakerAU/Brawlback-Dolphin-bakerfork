@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
 
 #include <imgui.h>
@@ -213,20 +214,47 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
       window_y += ImGui::GetWindowHeight() + window_padding;
       clamp_window_position();
 
+      ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
+                          ImVec2(ImGui::GetStyle().CellPadding.x + ImGui::CalcTextSize("0").x / 2.0f,
+                                 ImGui::GetStyle().CellPadding.y));
       constexpr auto table_flags = ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings;
       if (ImGui::BeginTable("MatchmakingPlayers", 2, table_flags))
       {
-        // Reserve the same space for each player, regardless of name or player count.
         // I have mainly eyeballed a reasonable amount of space on a 1080p display without
         // it being too cramped or large in the top right corner of the emulation window
+        // Dynamically adjusts the widths of the columns based on the longest name in 
+        // each column, but will not exceed the maximum width max_
         // P3/P4 are only shown if they are present in the player roster
-        constexpr float column_width_in_font_sizes = 8.5f;
-        const float column_width = column_width_in_font_sizes * ImGui::GetFontSize();
-        ImGui::TableSetupColumn("P1/P3", ImGuiTableColumnFlags_WidthFixed, column_width);
-        ImGui::TableSetupColumn("P2/P4", ImGuiTableColumnFlags_WidthFixed, column_width);
-
+        const float MAX_WIDTH = 22.0f * ImGui::GetFontSize();
+        std::array<float, 2> column_widths{};
+        for (std::size_t player = 0; player < player_names.size(); ++player)
+        {
+          const float name_width = std::ceil(ImGui::CalcTextSize(player_names[player].c_str()).x);
+          auto& column_width = column_widths[player % 2];
+          column_width = std::max(column_width, name_width);
+        }
+        // Figure out if we need to shrink columns to fit within the max width
+        // If we do, shrink the longest columns to either half the max width
+        // or the max width minus the other column's width, whichever is smaller
+        // e.g. with a limit of 100:
+        //  c1 20, c2 100 -> c1 20, c2 80
+        //  c1 70, c2 90  -> c1 50, c2 50
+        if (column_widths[0] + column_widths[1] > MAX_WIDTH)
+        {
+          const std::size_t shorter = column_widths[0] < column_widths[1] ? 0 : 1;
+          const std::size_t longer = 1 - shorter;
+          column_widths[shorter] = std::min(column_widths[shorter], MAX_WIDTH / 2.0f);
+          column_widths[longer] = MAX_WIDTH - column_widths[shorter];
+        }
+        ImGui::TableSetupColumn("P1/P3", ImGuiTableColumnFlags_WidthFixed, column_widths[0]);
+        ImGui::TableSetupColumn("P2/P4", ImGuiTableColumnFlags_WidthFixed, column_widths[1]);
         const int row_count = player_names[2].empty() && player_names[3].empty() ? 1 : 2;
-        const ImVec4 text_color(0.0f, 1.0f, 1.0f, 1.0f);
+
+        const std::array<ImVec4, 4> player_colors = {
+            ImVec4(1.0f, 0.35f, 0.35f, 1.0f),   // P1 Red
+            ImVec4(0.4f, 0.65f, 1.0f, 1.0f),    // P2 Blue
+            ImVec4(1.0f, 0.9f, 0.3f, 1.0f),     // P3 Yellow
+            ImVec4(0.4f, 1.0f, 0.4f, 1.0f)};    // P4 Green
         for (int row = 0; row < row_count; ++row)
         {
           ImGui::TableNextRow(ImGuiTableRowFlags_None, ImGui::GetTextLineHeight());
@@ -235,11 +263,12 @@ void PerformanceMetrics::DrawImGuiStats(const float backbuffer_scale)
             ImGui::TableSetColumnIndex(column);
             const int player = row * 2 + column;
             if (!player_names[player].empty())
-              ImGui::TextColored(text_color, "P%d: %s", player + 1, player_names[player].c_str());
+              ImGui::TextColored(player_colors[player], "%s", player_names[player].c_str());
           }
         }
         ImGui::EndTable();
       }
+      ImGui::PopStyleVar();
     }
     ImGui::End();
   }
