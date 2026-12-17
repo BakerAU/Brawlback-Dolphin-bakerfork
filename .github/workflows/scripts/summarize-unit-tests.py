@@ -8,6 +8,7 @@ def main():
     report = Path(sys.argv[1])
     platform = os.environ.get("RUNNER_OS", "")
     lines = [f"## {platform + ' ' if platform else ''}unit tests", ""]
+
     if not report.is_file():
         lines.append("No test report was generated. Check the build and test logs.")
     else:
@@ -18,7 +19,6 @@ def main():
         # ctest doesn't really have a concept of "passed" tests, which has always bugged me.
         # We gotta calculate it by subtracting the failed and skipped tests from the total number of test cases.
         passed = len(cases) - len(failed) - len(skipped)
-
 
         lines.extend([
             "| 🏃 Runs | ✅ Passed | ❌ Failed | ⏭️ Skipped |",
