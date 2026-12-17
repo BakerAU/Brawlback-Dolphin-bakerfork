@@ -1,0 +1,127 @@
+name: PR Build
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build_windows_x86_64:
+    name: Windows Build
+    runs-on: windows-latest
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 2G
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+        submodules: recursive
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Set up MSVC
+      uses: ilammy/msvc-dev-cmd@v1.13.0
+      with:
+        arch: x64
+
+    - name: Cache Windows compiler outputs
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.SCCACHE_DIR }}
+        key: Windows-sccache-v1-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: Windows-sccache-v1-${{ runner.arch }}-
+
+    - name: Set up sccache
+      uses: mozilla-actions/sccache-action@v0.0.11
+      with:
+        version: v0.16.0
+
+    - name: Configure CMake
+      run: >-
+        cmake -S . -B build -G Ninja
+        "-DCMAKE_TOOLCHAIN_FILE=CMake/DolphinToolchain.cmake"
+        -DARCH=x86_64
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_C_COMPILER=cl
+        -DCMAKE_CXX_COMPILER=cl
+        -DCMAKE_C_COMPILER_LAUNCHER=sccache
+        -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+        -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+        -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+        -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+        "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=${{ github.workspace }}/Binary/x64"
+
+    - name: Build
+      run: cmake --build build --config Release --parallel 4
+
+    - name: Upload Windows executable
+      uses: actions/upload-artifact@v4
+      with:
+        name: Brawlback-Dolphin-Windows-exe
+        path: Binary/x64/Dolphin.exe
+        if-no-files-found: error
+
+  build_linux:
+    name: Linux Build
+    runs-on: ubuntu-24.04
+    env:
+      CCACHE_MAXSIZE: 200M
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+        submodules: recursive
+        fetch-depth: 0
+        fetch-tags: true
+
+    - name: Cache ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/ccache
+        key: Linux-ccache-${{ github.sha }}
+        restore-keys: Linux-ccache-
+
+    - name: Install Packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential gcc-13 g++-13 pkg-config dialog libbluetooth-dev liblz4-dev liblzma-dev libssl-dev libopus-dev libpng-dev libsystemd-dev \
+        libzip-dev libzstd-dev zlib1g-dev libasound2-dev libpulse-dev libsfml-dev libminiupnpc-dev libmbedtls-dev libpugixml-dev \
+        libbz2-dev liblzo2-dev libxi-dev libavcodec-dev libudev-dev libusb-1.0-0-dev libevdev-dev libhidapi-dev libavformat-dev libavdevice-dev \
+        libfmt-dev libwayland-dev libxrandr-dev libglu1-mesa-dev libcurl4-openssl-dev zenity wget curl git gettext ccache cmake ninja-build \
+        libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-icccm4 libxcb-image0-dev libxcb-cursor-dev libspng-dev libxkbcommon-x11-0 libegl1 libfuse2 xvfb xauth
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        version: '6.7.3'
+        arch: linux_gcc_64
+        aqtversion: '==3.3.0'
+        cache: true
+
+    - name: Build Dolphin
+      run: |
+        cmake -S . -B build -GNinja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+          -DCMAKE_INSTALL_PREFIX=/usr -Ddatadir:PATH=share/brawlback-dolphin \
+          -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DENABLE_NOGUI=OFF
+        cmake --build build --parallel 4
+
+    - name: Upload Linux executable
+      uses: actions/upload-artifact@v4
+      with:
+        name: Brawlback-Dolphin-Linux-executable
+        path: build/Binaries/brawlback-dolphin
+        if-no-files-found: error
+
