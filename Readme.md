@@ -215,7 +215,7 @@ LLE (Low Level Emulation). HLE is faster but less accurate whereas
 LLE is slower but close to perfect. Note that LLE has two submodes (Interpreter and Recompiler)
 but they cannot be selected from the command line.
 
-Available video backends are "D3D" and "D3D12" (they are only available on Windows), "OGL", and "Vulkan".
+Available video backends are "D3D" and "D3D12" (they are only available on Windows), "Metal" (only available on macOS), "OGL", and "Vulkan".
 There's also "Null", which will not render anything, and
 "Software Renderer", which uses the CPU for rendering and
 is intended for debugging purposes only.

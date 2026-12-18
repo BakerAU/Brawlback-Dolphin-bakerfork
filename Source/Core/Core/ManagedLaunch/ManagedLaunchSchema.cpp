@@ -166,6 +166,11 @@ ValidationResult ValidatePlayers(const picojson::value& value, int local_seat)
 }
 }  // namespace
 
+bool IsManagedVideoBackend(std::string_view video_backend)
+{
+  return std::ranges::find(MANAGED_VIDEO_BACKENDS, video_backend) != MANAGED_VIDEO_BACKENDS.end();
+}
+
 ValidationResult ValidateTicket(const picojson::value& root)
 {
   if (!root.is<picojson::object>())
@@ -284,12 +289,8 @@ ValidationResult ValidateTicket(const picojson::value& root)
     const std::string& delay_mode = ticket.at("input_delay_mode").get<std::string>();
     if (delay_mode != "safe" && delay_mode != "normal" && delay_mode != "aggressive")
       return Invalid("The input delay mode is invalid");
-    const std::string& video_backend = ticket.at("video_backend").get<std::string>();
-    if (video_backend != "D3D" && video_backend != "D3D12" && video_backend != "Vulkan" &&
-        video_backend != "OGL")
-    {
+    if (!IsManagedVideoBackend(ticket.at("video_backend").get<std::string>()))
       return Invalid("The video backend is invalid");
-    }
     if (!ticket.contains("players"))
       return Invalid("The player roster is missing");
     if (const ValidationResult result = ValidatePlayers(
@@ -350,12 +351,8 @@ ValidationResult ValidateTicket(const picojson::value& root)
     {
       return Invalid("Offline play keeps the player's own saves");
     }
-    const std::string& video_backend = ticket.at("video_backend").get<std::string>();
-    if (video_backend != "D3D" && video_backend != "D3D12" && video_backend != "Vulkan" &&
-        video_backend != "OGL")
-    {
+    if (!IsManagedVideoBackend(ticket.at("video_backend").get<std::string>()))
       return Invalid("The video backend is invalid");
-    }
     if (ticket.at("controller_tag").get<std::string>().empty() !=
         ticket.at("controller_profile").get<std::string>().empty())
     {
@@ -381,12 +378,8 @@ ValidationResult ValidateTicket(const picojson::value& root)
     {
       return Invalid("Managed replay fields are missing or malformed");
     }
-    const std::string& video_backend = ticket.at("video_backend").get<std::string>();
-    if (video_backend != "D3D" && video_backend != "D3D12" && video_backend != "Vulkan" &&
-        video_backend != "OGL")
-    {
+    if (!IsManagedVideoBackend(ticket.at("video_backend").get<std::string>()))
       return Invalid("The video backend is invalid");
-    }
     if (!ticket.at("gamecube_memory_card_path").get<std::string>().empty() &&
         !ticket.at("wii_nand_path").get<std::string>().empty())
     {
