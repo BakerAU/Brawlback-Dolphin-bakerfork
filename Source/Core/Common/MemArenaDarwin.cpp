@@ -3,8 +3,6 @@
 
 #include "Common/MemArena.h"
 
-#include <cstdio>
-#include <cstdlib>
 #include <unistd.h>
 
 #include "Common/Assert.h"
@@ -12,6 +10,39 @@
 
 namespace Common
 {
+bool MemArena::IsValidMappingRange(s64 offset, size_t size, const char* caller) const
+{
+  const bool segment_not_allocated = (m_shm_address == 0);
+  if (segment_not_allocated)
+  {
+    ERROR_LOG_FMT(MEMMAP, "{} failed: no shared memory segment allocated", caller);
+    return false;
+  }
+
+  const bool offset_out_of_bounds = (offset < 0 || static_cast<u64>(offset) >= m_shm_size);
+  if (offset_out_of_bounds)
+  {
+    ERROR_LOG_FMT(MEMMAP, "{} failed: offset exceeds shared memory segment", caller);
+    return false;
+  }
+
+  const bool empty_range = (size == 0);
+  if (empty_range)
+  {
+    ERROR_LOG_FMT(MEMMAP, "{} failed: mapping size is zero", caller);
+    return false;
+  }
+
+  const bool range_out_of_bounds = (size > m_shm_size - static_cast<u64>(offset));
+  if (range_out_of_bounds)
+  {
+    ERROR_LOG_FMT(MEMMAP, "{} failed: range exceeds shared memory segment", caller);
+    return false;
+  }
+
+  return true;
+}
+
 MemArena::MemArena() = default;
 MemArena::~MemArena() = default;
 
@@ -27,41 +58,13 @@ void MemArena::GrabSHMSegment(size_t size, std::string_view base_name)
     return;
   }
 
-  memory_object_size_t entry_size = size;
-  // Large anonymous mappings are split into 128 MB chunks. Without MAP_MEM_VM_SHARE,
-  // mach_make_memory_entry_64 will only return an entry spanning the first chunk.
-  // Attempting to map through that entry will fail if it extends beyond the 128 MB
-  // boundary, which can happen when the sizes of MEM1/MEM2 are overridden.
-  constexpr vm_prot_t prot = VM_PROT_READ | VM_PROT_WRITE | MAP_MEM_VM_SHARE;
-
-  retval = mach_make_memory_entry_64(mach_task_self(), &entry_size, m_shm_address, prot,
-                                     &m_shm_entry, MACH_PORT_NULL);
-  if (std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
-    std::fprintf(stderr, "mapping diagnostic shared entry requested_size=%#llx entry_size=%#llx "
-                         "source=%#llx result=%d\n",
-                 static_cast<unsigned long long>(size), static_cast<unsigned long long>(entry_size),
-                 static_cast<unsigned long long>(m_shm_address), retval);
-  if (retval != KERN_SUCCESS)
-  {
-    ERROR_LOG_FMT(MEMMAP, "GrabSHMSegment failed: mach_make_memory_entry_64 returned {0:#x}",
-                  retval);
-
-    m_shm_address = 0;
-    m_shm_entry = MACH_PORT_NULL;
-
-    return;
-  }
-
+  // Views are remapped directly from this allocation so that offset and size select
+  // exactly the requested range, including ranges that cross Mach VM region boundaries.
   m_shm_size = size;
 }
 
 void MemArena::ReleaseSHMSegment()
 {
-  if (m_shm_entry != MACH_PORT_NULL)
-  {
-    mach_port_deallocate(mach_task_self(), m_shm_entry);
-  }
-
   if (m_shm_address != 0)
   {
     vm_deallocate(mach_task_self(), m_shm_address, m_shm_size);
@@ -69,30 +72,25 @@ void MemArena::ReleaseSHMSegment()
 
   m_shm_address = 0;
   m_shm_size = 0;
-  m_shm_entry = MACH_PORT_NULL;
 }
 
 void* MemArena::CreateView(s64 offset, size_t size)
 {
-  if (m_shm_address == 0)
-  {
-    ERROR_LOG_FMT(MEMMAP, "CreateView failed: no shared memory segment allocated");
+  if (!IsValidMappingRange(offset, size, __func__))
     return nullptr;
-  }
 
   vm_address_t address = 0;
-  constexpr vm_prot_t prot = VM_PROT_READ | VM_PROT_WRITE;
+  vm_prot_t current_protection = VM_PROT_NONE;
+  vm_prot_t maximum_protection = VM_PROT_NONE;
 
-  kern_return_t retval = vm_map(mach_task_self(), &address, size, 0, VM_FLAGS_ANYWHERE, m_shm_entry,
-                                offset, false, prot, prot, VM_INHERIT_DEFAULT);
-  if (std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
-    std::fprintf(stderr, "mapping diagnostic create view offset=%#llx size=%#llx "
-                         "returned=%#llx result=%d\n",
-                 static_cast<unsigned long long>(offset), static_cast<unsigned long long>(size),
-                 static_cast<unsigned long long>(address), retval);
+  const kern_return_t retval = vm_remap(
+      mach_task_self(), &address, size, 0, VM_FLAGS_ANYWHERE, mach_task_self(),
+      m_shm_address + static_cast<vm_address_t>(offset), false, &current_protection,
+      &maximum_protection, VM_INHERIT_DEFAULT);
+
   if (retval != KERN_SUCCESS)
   {
-    ERROR_LOG_FMT(MEMMAP, "CreateView failed: vm_map returned {0:#x}", retval);
+    ERROR_LOG_FMT(MEMMAP, "CreateView failed: vm_remap returned {0:#x}", retval);
     return nullptr;
   }
 
@@ -141,28 +139,26 @@ void MemArena::ReleaseMemoryRegion()
 
 void* MemArena::MapInMemoryRegion(s64 offset, size_t size, void* base, bool writeable)
 {
-  if (m_shm_address == 0)
+  if (!IsValidMappingRange(offset, size, __func__))
+    return nullptr;
+
+  vm_address_t address = reinterpret_cast<vm_address_t>(base);
+  vm_prot_t current_protection = VM_PROT_NONE;
+  vm_prot_t maximum_protection = VM_PROT_NONE;
+
+  const kern_return_t retval = vm_remap(
+      mach_task_self(), &address, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+      m_shm_address + static_cast<vm_address_t>(offset), false, &current_protection,
+      &maximum_protection, VM_INHERIT_DEFAULT);
+  if (retval != KERN_SUCCESS)
   {
-    ERROR_LOG_FMT(MEMMAP, "MapInMemoryRegion failed: no shared memory segment allocated");
+    ERROR_LOG_FMT(MEMMAP, "MapInMemoryRegion failed: vm_remap returned {0:#x}", retval);
     return nullptr;
   }
 
-  vm_address_t address = reinterpret_cast<vm_address_t>(base);
-  vm_prot_t prot = VM_PROT_READ;
-  if (writeable)
-    prot |= VM_PROT_WRITE;
-
-  kern_return_t retval =
-      vm_map(mach_task_self(), &address, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, m_shm_entry,
-             offset, false, prot, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
-  if (std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
-    std::fprintf(stderr, "mapping diagnostic map offset=%#llx size=%#llx requested=%p "
-                         "returned=%#llx protection=%#x result=%d\n",
-                 static_cast<unsigned long long>(offset), static_cast<unsigned long long>(size),
-                 base, static_cast<unsigned long long>(address), prot, retval);
-  if (retval != KERN_SUCCESS)
+  if (!writeable && !ChangeMappingProtection(reinterpret_cast<void*>(address), size, false))
   {
-    ERROR_LOG_FMT(MEMMAP, "MapInMemoryRegion failed: vm_map returned {0:#x}", retval);
+    UnmapFromMemoryRegion(reinterpret_cast<void*>(address), size);
     return nullptr;
   }
 

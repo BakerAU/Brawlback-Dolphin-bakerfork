@@ -130,11 +130,10 @@ jobs:
         id: build-tests
         run: cmake --build build --target tests --parallel 4
 
-      - name: Run isolated mapping test
+      - name: Run mapping tests
         env:
-          GTEST_FILTER: PageTableHostMappingTest.Basic
+          GTEST_FILTER: PageTableHostMappingTest.*:MemArenaDarwinTest.*
           GTEST_OUTPUT: xml:${{ github.workspace }}/build/unit-tests.xml
-          BRAWLBACK_MAPPING_DIAGNOSTICS: 1
         run: |
           set -o pipefail
           uname -a
