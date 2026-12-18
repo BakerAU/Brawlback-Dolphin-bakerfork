@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <bit>
+#include <cstdlib>
 #include <set>
 #include <utility>
+
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 #include <fmt/format.h>
 
@@ -53,6 +59,30 @@ static volatile const void* volatile s_detection_address = nullptr;
 static volatile size_t s_detection_count = 0;
 static u32 s_counter = 0;
 static std::set<u32> s_temporary_mappings;
+
+static void DiagnoseMapping(const char* label, const void* pointer)
+{
+#ifdef __APPLE__
+  if (!std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
+    return;
+
+  mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(pointer);
+  mach_vm_size_t size = 0;
+  vm_region_basic_info_data_64_t info{};
+  mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+  mach_port_t object = MACH_PORT_NULL;
+  const kern_return_t result = mach_vm_region(mach_task_self(), &address, &size,
+                                               VM_REGION_BASIC_INFO_64,
+                                               reinterpret_cast<vm_region_info_t>(&info), &count,
+                                               &object);
+  if (object != MACH_PORT_NULL)
+    mach_port_deallocate(mach_task_self(), object);
+  fmt::print("mapping diagnostic {} requested={:#x} result={} region={:#x} size={:#x} "
+             "protection={:#x} max_protection={:#x} shared={} offset={:#x}\n",
+             label, reinterpret_cast<uintptr_t>(pointer), result, address, size, info.protection,
+             info.max_protection, info.shared, info.offset);
+#endif
+}
 
 class PageFaultDetector : public StubJit
 {
@@ -252,6 +282,8 @@ public:
     auto* physical_ptr = reinterpret_cast<volatile u32*>(physical_base + physical_address);
     auto* logical_ptr = reinterpret_cast<volatile u32*>(logical_base + logical_address);
 
+    DiagnoseMapping("physical expected mapped", physical_base + physical_address);
+    DiagnoseMapping("logical expected mapped", logical_base + logical_address);
     *physical_ptr = ++s_counter;
     EXPECT_EQ(*logical_ptr, s_counter)
         << "Page was mapped to a different physical page than expected";
@@ -302,6 +334,7 @@ public:
     u8* logical_base = memory.GetLogicalBase();
 
     auto* logical_ptr = reinterpret_cast<volatile u32*>(logical_base + logical_address);
+    DiagnoseMapping("logical expected unmapped", logical_base + logical_address);
     s_detection_address = logical_ptr;
     s_detection_count = 0;
 
