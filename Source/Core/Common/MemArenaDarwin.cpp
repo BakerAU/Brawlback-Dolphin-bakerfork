@@ -3,6 +3,8 @@
 
 #include "Common/MemArena.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <unistd.h>
 
 #include "Common/Assert.h"
@@ -34,6 +36,11 @@ void MemArena::GrabSHMSegment(size_t size, std::string_view base_name)
 
   retval = mach_make_memory_entry_64(mach_task_self(), &entry_size, m_shm_address, prot,
                                      &m_shm_entry, MACH_PORT_NULL);
+  if (std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
+    std::fprintf(stderr, "mapping diagnostic shared entry requested_size=%#llx entry_size=%#llx "
+                         "source=%#llx result=%d\n",
+                 static_cast<unsigned long long>(size), static_cast<unsigned long long>(entry_size),
+                 static_cast<unsigned long long>(m_shm_address), retval);
   if (retval != KERN_SUCCESS)
   {
     ERROR_LOG_FMT(MEMMAP, "GrabSHMSegment failed: mach_make_memory_entry_64 returned {0:#x}",
@@ -78,6 +85,11 @@ void* MemArena::CreateView(s64 offset, size_t size)
 
   kern_return_t retval = vm_map(mach_task_self(), &address, size, 0, VM_FLAGS_ANYWHERE, m_shm_entry,
                                 offset, false, prot, prot, VM_INHERIT_DEFAULT);
+  if (std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
+    std::fprintf(stderr, "mapping diagnostic create view offset=%#llx size=%#llx "
+                         "returned=%#llx result=%d\n",
+                 static_cast<unsigned long long>(offset), static_cast<unsigned long long>(size),
+                 static_cast<unsigned long long>(address), retval);
   if (retval != KERN_SUCCESS)
   {
     ERROR_LOG_FMT(MEMMAP, "CreateView failed: vm_map returned {0:#x}", retval);
@@ -143,6 +155,11 @@ void* MemArena::MapInMemoryRegion(s64 offset, size_t size, void* base, bool writ
   kern_return_t retval =
       vm_map(mach_task_self(), &address, size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, m_shm_entry,
              offset, false, prot, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
+  if (std::getenv("BRAWLBACK_MAPPING_DIAGNOSTICS"))
+    std::fprintf(stderr, "mapping diagnostic map offset=%#llx size=%#llx requested=%p "
+                         "returned=%#llx protection=%#x result=%d\n",
+                 static_cast<unsigned long long>(offset), static_cast<unsigned long long>(size),
+                 base, static_cast<unsigned long long>(address), prot, retval);
   if (retval != KERN_SUCCESS)
   {
     ERROR_LOG_FMT(MEMMAP, "MapInMemoryRegion failed: vm_map returned {0:#x}", retval);
