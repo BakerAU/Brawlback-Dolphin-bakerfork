@@ -168,12 +168,7 @@ ValidationResult ValidatePlayers(const picojson::value& value, int local_seat)
 
 bool IsManagedVideoBackend(std::string_view video_backend)
 {
-#ifdef __APPLE__
-  if (video_backend == "Metal")
-    return true;
-#endif
-  return video_backend == "D3D" || video_backend == "D3D12" || video_backend == "Vulkan" ||
-         video_backend == "OGL";
+  return std::ranges::find(MANAGED_VIDEO_BACKENDS, video_backend) != MANAGED_VIDEO_BACKENDS.end();
 }
 
 ValidationResult ValidateTicket(const picojson::value& root)

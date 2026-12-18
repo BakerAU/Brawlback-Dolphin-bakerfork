@@ -4,6 +4,7 @@
 #include "Core/ManagedLaunch/ManagedLaunchSchema.h"
 
 #include <string>
+#include <string_view>
 
 #include <gtest/gtest.h>
 #include <picojson.h>
@@ -275,16 +276,19 @@ TEST(ManagedLaunchSchema, MetalIsOnlyAcceptedOnMacOS)
 #else
   constexpr bool has_metal = false;
 #endif
-  EXPECT_EQ(IsManagedVideoBackend("Metal"), has_metal);
+  EXPECT_EQ(IsManagedVideoBackend(VIDEO_BACKEND_METAL), has_metal);
   // Older clients send D3D on a Mac, so it has to keep working there.
-  EXPECT_TRUE(IsManagedVideoBackend("D3D"));
+  EXPECT_TRUE(IsManagedVideoBackend(VIDEO_BACKEND_D3D));
+  for (const std::string_view backend : MANAGED_VIDEO_BACKENDS)
+    EXPECT_TRUE(IsManagedVideoBackend(backend)) << backend;
   EXPECT_FALSE(IsManagedVideoBackend("metal"));
   EXPECT_FALSE(IsManagedVideoBackend("Software Renderer"));
 
   for (const char* fixture : {VALID_TICKET, VALID_OFFLINE_TICKET, VALID_REPLAY_TICKET})
   {
     picojson::value ticket = Parse(fixture);
-    ticket.get<picojson::object>()["video_backend"] = picojson::value{std::string{"Metal"}};
+    ticket.get<picojson::object>()["video_backend"] =
+        picojson::value{std::string{VIDEO_BACKEND_METAL}};
     EXPECT_EQ(static_cast<bool>(ValidateTicket(ticket)), has_metal);
 
     ticket.get<picojson::object>()["video_backend"] = picojson::value{std::string{"Null"}};
