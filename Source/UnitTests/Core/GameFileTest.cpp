@@ -9,6 +9,7 @@
 #include "Common/FileUtil.h"
 #include "UICommon/GameFile.h"
 
+#ifdef _WIN32
 TEST(GameFile, WindowsExecutablePathUsesFileNameForGameID)
 {
   const std::string temp_dir = File::CreateTempDir();
@@ -27,3 +28,4 @@ TEST(GameFile, WindowsExecutablePathUsesFileNameForGameID)
 
   File::DeleteDirRecursively(temp_dir);
 }
+#endif
