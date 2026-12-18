@@ -184,7 +184,7 @@ jobs:
           ccache -p
           ccache -s
           ccache -z
-          ninja brawlback-dolphin
+          ninja build_final_bundle
           ccache -s
 
   build_linux:
