@@ -39,7 +39,7 @@ private:
 
   char m_message_buf[256] = {};
   std::string m_local_name;
-  std::atomic_bool m_open_input = false;
+  std::atomic_bool m_request_open = false;
   std::atomic_bool m_is_input_open = false;
   std::atomic_bool m_input_active = false;
   bool m_focus_input = false;

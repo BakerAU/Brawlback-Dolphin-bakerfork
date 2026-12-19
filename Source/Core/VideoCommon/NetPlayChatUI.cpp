@@ -54,7 +54,7 @@ NetPlayChatUI::~NetPlayChatUI() = default;
 void NetPlayChatUI::Display()
 {
   const bool input_open = m_is_input_open.load(std::memory_order_acquire);
-  if (input_open && m_open_input.exchange(false, std::memory_order_acq_rel))
+  if (input_open && m_request_open.exchange(false, std::memory_order_acq_rel))
     m_focus_input = true;
   if (!input_open)
   {
@@ -202,7 +202,7 @@ void NetPlayChatUI::Activate()
     return;
 
   Config::SetCurrent(Config::GFX_SHOW_NETPLAY_MESSAGES, true);
-  m_open_input.store(true, std::memory_order_release);
+  m_request_open.store(true, std::memory_order_release);
   m_is_input_open.store(true, std::memory_order_release);
 }
 
