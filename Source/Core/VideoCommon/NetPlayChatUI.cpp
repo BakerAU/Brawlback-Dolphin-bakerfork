@@ -53,17 +53,13 @@ NetPlayChatUI::~NetPlayChatUI() = default;
 
 void NetPlayChatUI::Display()
 {
-  if (m_close_input.exchange(false, std::memory_order_acq_rel))
+  const bool input_open = m_is_input_open.load(std::memory_order_acquire);
+  if (input_open && m_open_input.exchange(false, std::memory_order_acq_rel))
+    m_focus_input = true;
+  if (!input_open)
   {
-    m_input_open = false;
     m_focus_input = false;
     m_input_active.store(false, std::memory_order_release);
-  }
-
-  if (m_open_input.exchange(false, std::memory_order_acq_rel))
-  {
-    m_input_open = true;
-    m_focus_input = true;
   }
 
   if (!Config::Get(Config::GFX_SHOW_NETPLAY_MESSAGES))
@@ -84,7 +80,7 @@ void NetPlayChatUI::Display()
   ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
                            ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBackground;
-  if (!m_input_open)
+  if (!input_open)
     flags |= ImGuiWindowFlags_NoInputs;
 
   if (ImGui::Begin("##NetplayChatOverlay", nullptr, flags))
@@ -138,7 +134,7 @@ void NetPlayChatUI::Display()
       }
     }
 
-    if (m_input_open)
+    if (input_open)
     {
       if (!visible_messages.empty())
         ImGui::Spacing();
@@ -195,7 +191,7 @@ void NetPlayChatUI::SendChatMessage()
     m_message_buf[0] = '\0';
   }
 
-  m_input_open = false;
+  m_is_input_open.store(false, std::memory_order_release);
   m_input_active.store(false, std::memory_order_release);
 }
 
@@ -207,17 +203,18 @@ void NetPlayChatUI::Activate()
 
   Config::SetCurrent(Config::GFX_SHOW_NETPLAY_MESSAGES, true);
   m_open_input.store(true, std::memory_order_release);
+  m_is_input_open.store(true, std::memory_order_release);
 }
 
 void NetPlayChatUI::Collapse()
 {
   Config::SetCurrent(Config::GFX_SHOW_NETPLAY_MESSAGES, false);
-  m_close_input.store(true, std::memory_order_release);
+  DismissInput();
 }
 
-void NetPlayChatUI::DismissInput()
+bool NetPlayChatUI::DismissInput()
 {
-  m_close_input.store(true, std::memory_order_release);
+  return m_is_input_open.exchange(false, std::memory_order_acq_rel);
 }
 
 void NetPlayChatUI::Expand()

@@ -25,7 +25,7 @@ public:
   void AppendChat(std::string message, Color color);
   void SendChatMessage();
   void Activate();
-  void DismissInput();
+  bool DismissInput();
   void Collapse();
   void Expand();
 
@@ -40,9 +40,8 @@ private:
   char m_message_buf[256] = {};
   std::string m_local_name;
   std::atomic_bool m_open_input = false;
-  std::atomic_bool m_close_input = false;
+  std::atomic_bool m_is_input_open = false;
   std::atomic_bool m_input_active = false;
-  bool m_input_open = false;
   bool m_focus_input = false;
 
   std::mutex m_messages_mutex;

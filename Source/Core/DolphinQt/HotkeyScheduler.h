@@ -28,7 +28,6 @@ signals:
   void ExitHotkey();
   void UnlockCursor();
   void ActivateChat();
-  void DismissChatInput();
   void CollapseChat();
   void ExpandChat();
   void RequestGolfControl();
