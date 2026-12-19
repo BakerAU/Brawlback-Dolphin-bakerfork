@@ -1,10 +1,11 @@
 name: Brawlback Dolphin Builder
-run-name: nightly (${{ github.sha }})
+run-name: build (${{ github.sha }})
 
 on:
   push:
     branches:
       - master
+      - PR-unit-tests
 
 permissions:
   contents: read
