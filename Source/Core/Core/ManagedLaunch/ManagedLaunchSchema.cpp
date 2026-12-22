@@ -59,6 +59,30 @@ bool HasControllerType(const picojson::object& object, std::string_view name)
   return value == "gamecube" || value == "wiimote";
 }
 
+// The name becomes part of a file path, so it can't have anything that would leave the folder.
+bool IsProfileName(std::string_view name)
+{
+  return !name.empty() && std::ranges::all_of(name, [](unsigned char c) {
+    return std::isalnum(c) || std::string_view{" +-_()"}.contains(static_cast<char>(c));
+  });
+}
+
+ValidationResult ValidateInputProfile(const picojson::object& ticket, std::string_view mode)
+{
+  const auto profile = ticket.find("input_profile");
+  if (profile == ticket.end())
+  {
+    if (ticket.contains("input_device"))
+      return Invalid("An input device needs an input profile");
+    return {.valid = true};
+  }
+  if (mode != "netplay" && mode != "offline")
+    return Invalid("Only matches and offline play can use an input profile");
+  if (!IsProfileName(profile->second.get<std::string>()))
+    return Invalid("The input profile name is invalid");
+  return {.valid = true};
+}
+
 ValidationResult ValidateOptionalTypes(const picojson::object& ticket)
 {
   static const std::unordered_set<std::string> string_fields{
@@ -82,6 +106,8 @@ ValidationResult ValidateOptionalTypes(const picojson::object& ticket)
       "controller_tag",
       "controller_profile",
       "controller_type",
+      "input_profile",
+      "input_device",
   };
   static const std::unordered_set<std::string> bool_fields{
       "stress_test",
@@ -238,7 +264,9 @@ ValidationResult ValidateTicket(const picojson::value& root)
                                                               "replay_game_name",
                                                               "controller_tag",
                                                               "controller_profile",
-                                                              "controller_type"};
+                                                              "controller_type",
+                                                              "input_profile",
+                                                              "input_device"};
   for (const auto& [name, unused] : ticket)
   {
     if (!allowed_fields.contains(name))
@@ -397,6 +425,9 @@ ValidationResult ValidateTicket(const picojson::value& root)
   {
     return Invalid("The managed launch mode is unsupported");
   }
+
+  if (const ValidationResult result = ValidateInputProfile(ticket, mode); !result)
+    return result;
 
   const auto validate_optional_integer = [&ticket](std::string_view name, double minimum,
                                                    double maximum) -> ValidationResult {

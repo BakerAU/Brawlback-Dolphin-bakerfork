@@ -206,6 +206,29 @@ TEST(ManagedLaunchSchema, InGameChatIsOptionalInEveryMode)
   }
 }
 
+TEST(ManagedLaunchSchema, InputProfileIsForMatchesAndOfflinePlay)
+{
+  const auto validate = [](const char* json, const char* profile, const char* device) {
+    picojson::value root = Parse(json);
+    picojson::object& ticket = root.get<picojson::object>();
+    if (profile)
+      ticket["input_profile"] = picojson::value{std::string{profile}};
+    if (device)
+      ticket["input_device"] = picojson::value{std::string{device}};
+    return ValidateTicket(root).valid;
+  };
+
+  for (const char* json : {VALID_TICKET, VALID_OFFLINE_TICKET})
+  {
+    EXPECT_TRUE(validate(json, "Standard Controller (Sideways)", "SDL/0/Xbox Controller"));
+    EXPECT_TRUE(validate(json, "Keyboard", nullptr));
+    EXPECT_FALSE(validate(json, nullptr, "SDL/0/Xbox Controller"));
+    for (const char* name : {"", "../../Config/GCPadNew", "..", "C:evil", "a\\b", "a/b"})
+      EXPECT_FALSE(validate(json, name, nullptr)) << name;
+  }
+  EXPECT_FALSE(validate(VALID_REPLAY_TICKET, "Keyboard", nullptr));
+}
+
 TEST(ManagedLaunchSchema, ReplayControllerTagAndProfileMustBePaired)
 {
   picojson::value replay = Parse(VALID_REPLAY_TICKET);
