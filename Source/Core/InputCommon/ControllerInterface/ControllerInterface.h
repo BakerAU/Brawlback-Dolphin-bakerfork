@@ -101,6 +101,12 @@ public:
   bool IsInit() const { return m_is_init; }
   void UpdateInput();
 
+  std::vector<ciface::InputBackendStatus> GetBackendStatuses() const;
+
+  // Waits for backends that add their devices from another thread. Don't call this while handling
+  // a change in devices.
+  void WaitForDevices();
+
   // Set adjustment from the full render window aspect-ratio to the drawn aspect-ratio.
   // Used to fit mouse cursor inputs to the relevant region of the render window.
   void SetAspectRatioAdjustment(float);

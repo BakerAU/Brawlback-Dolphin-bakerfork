@@ -124,6 +124,10 @@ class InputBackend final : public ciface::InputBackend
 public:
   InputBackend(ControllerInterface* controller_interface);
   void PopulateDevices() override;
+  std::vector<InputBackendStatus> GetStatus() const override
+  {
+    return {{std::string(STEAMDECK_SOURCE_NAME), true}};
+  }
 };
 
 std::unique_ptr<ciface::InputBackend> CreateInputBackend(ControllerInterface* controller_interface)

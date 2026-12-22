@@ -64,6 +64,8 @@
 #include "DolphinQt/Settings.h"
 #include "DolphinQt/Translation.h"
 
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
+
 #include "UICommon/CommandLineParse.h"
 #include "UICommon/GameFile.h"
 #include "UICommon/GameFileCache.h"
@@ -83,6 +85,41 @@ static std::string EncodeBannerDataUrl(const UICommon::GameBanner& banner)
     return {};
 
   return "data:image/png;base64," + png.toBase64().toStdString();
+}
+
+// Writes every controller Dolphin can see, and which input backends started. Without the backends,
+// a Dolphin that was built without one looks the same as a player with nothing plugged in.
+static bool ExportBrawlbackDeviceList(const std::string& output_path)
+{
+  // No window, so on macOS and Linux this leaves out the keyboard and mouse, which need one.
+  g_controller_interface.Initialize(WindowSystemInfo{});
+  g_controller_interface.WaitForDevices();
+
+  picojson::array backends;
+  for (const ciface::InputBackendStatus& status : g_controller_interface.GetBackendStatuses())
+  {
+    picojson::object value;
+    value["name"] = picojson::value(status.name);
+    value["started"] = picojson::value(status.started);
+    backends.emplace_back(std::move(value));
+  }
+
+  picojson::array devices;
+  for (const auto& device : g_controller_interface.GetAllDevices())
+  {
+    picojson::object value;
+    value["device"] = picojson::value(device->GetQualifiedName());
+    value["source"] = picojson::value(device->GetSource());
+    value["id"] = picojson::value(static_cast<double>(device->GetId()));
+    value["name"] = picojson::value(device->GetName());
+    devices.emplace_back(std::move(value));
+  }
+  g_controller_interface.Shutdown();
+
+  picojson::object result;
+  result["backends"] = picojson::value(backends);
+  result["devices"] = picojson::value(devices);
+  return File::WriteStringToFile(output_path, picojson::value(result).serialize(true));
 }
 
 static bool ExportBrawlbackGameList(const std::string& output_path,
@@ -413,6 +450,14 @@ int main(int argc, char* argv[])
   UICommon::SetUserDirectory(static_cast<const char*>(options.get("user")));
   UICommon::CreateDirectories();
   UICommon::Init();
+
+  if (options.is_set("brawlback_list_devices"))
+  {
+    const bool exported =
+        ExportBrawlbackDeviceList(static_cast<const char*>(options.get("brawlback_list_devices")));
+    UICommon::Shutdown();
+    return exported ? 0 : 1;
+  }
 
   if (options.is_set("brawlback_disc_hash"))
   {

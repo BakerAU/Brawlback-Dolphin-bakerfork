@@ -94,6 +94,12 @@ std::unique_ptr<optparse::OptionParser> CreateParser(ParserOptions options)
       .metavar("<file>")
       .type("string")
       .help("Validate a managed Brawlback launch ticket and exit");
+  parser->add_option("--brawlback-list-devices")
+      .action("store")
+      .metavar("<file>")
+      .type("string")
+      .help(
+          "Write the connected controllers and the input backends that started as JSON, and exit");
   parser->add_option("--brawlback-game-list")
       .action("store")
       .metavar("<file>")

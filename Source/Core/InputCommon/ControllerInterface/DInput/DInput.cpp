@@ -103,4 +103,9 @@ void DeInit()
     s_idi8 = nullptr;
   }
 }
+
+bool IsInit()
+{
+  return s_idi8 != nullptr;
+}
 }  // namespace ciface::DInput

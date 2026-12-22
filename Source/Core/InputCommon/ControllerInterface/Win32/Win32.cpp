@@ -32,6 +32,8 @@ public:
 
   void PopulateDevices() override;
   void HandleWindowChange() override;
+  std::vector<InputBackendStatus> GetStatus() const override;
+  void WaitForDevices() override;
   HWND GetHWND();
 };
 }  // namespace ciface::Win32
@@ -104,6 +106,17 @@ void InputBackend::HandleWindowChange()
 {
   g_controller_interface.PlatformPopulateDevices(
       [this] { ciface::DInput::ChangeWindow(GetHWND()); });
+}
+
+std::vector<InputBackendStatus> InputBackend::GetStatus() const
+{
+  return {
+      {"DInput", DInput::IsInit()}, {"XInput", XInput::IsInit()}, {"WGInput", WGInput::IsInit()}};
+}
+
+void InputBackend::WaitForDevices()
+{
+  WGInput::WaitForDevices();
 }
 
 InputBackend::~InputBackend()

@@ -3,6 +3,8 @@
 
 #include "InputCommon/ControllerInterface/SDL/SDL.h"
 
+#include <atomic>
+#include <chrono>
 #include <span>
 #include <thread>
 #include <vector>
@@ -35,6 +37,8 @@ public:
   ~InputBackend() override;
   void PopulateDevices() override;
   void UpdateInput(std::vector<std::weak_ptr<ciface::Core::Device>>& devices_to_remove) override;
+  std::vector<InputBackendStatus> GetStatus() const override;
+  void WaitForDevices() override;
 
 private:
   void OpenAndAddDevice(SDL_JoystickID instance_id);
@@ -42,6 +46,8 @@ private:
   bool HandleEventAndContinue(const SDL_Event& e);
 
   Common::Event m_init_event;
+  Common::Event m_populated_event;
+  std::atomic<bool> m_started = false;
   Uint32 m_stop_event_type;
   Uint32 m_populate_event_type;
   std::thread m_hotplug_thread;
@@ -212,6 +218,7 @@ InputBackend::InputBackend(ControllerInterface* controller_interface)
       }
       m_stop_event_type = custom_events_start;
       m_populate_event_type = custom_events_start + 1;
+      m_started = true;
 
       // Drain all of the events and add the initial joysticks before returning. Otherwise, the
       // individual joystick events as well as the custom populate event will be handled _after_
@@ -262,6 +269,18 @@ void InputBackend::UpdateInput(std::vector<std::weak_ptr<ciface::Core::Device>>&
   SDL_UpdateGamepads();
 }
 
+std::vector<InputBackendStatus> InputBackend::GetStatus() const
+{
+  return {{"SDL", m_started}};
+}
+
+void InputBackend::WaitForDevices()
+{
+  // Opening a controller talks to it, and one that doesn't answer shouldn't hold us up forever.
+  if (m_started)
+    m_populated_event.WaitFor(std::chrono::seconds(5));
+}
+
 void InputBackend::OpenAndAddDevice(SDL_JoystickID instance_id)
 {
   SDL_Gamepad* gc = SDL_OpenGamepad(instance_id);
@@ -306,6 +325,7 @@ bool InputBackend::HandleEventAndContinue(const SDL_Event& e)
 
       SDL_free(joystick_ids);
     });
+    m_populated_event.Set();
   }
   else if (e.type == m_stop_event_type)
   {

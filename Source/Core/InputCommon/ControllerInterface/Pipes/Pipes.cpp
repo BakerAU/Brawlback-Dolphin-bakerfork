@@ -44,6 +44,7 @@ class InputBackend final : public ciface::InputBackend
 public:
   using ciface::InputBackend::InputBackend;
   void PopulateDevices() override;
+  std::vector<InputBackendStatus> GetStatus() const override { return {{"Pipe", true}}; }
 };
 
 std::unique_ptr<ciface::InputBackend> CreateInputBackend(ControllerInterface* controller_interface)
