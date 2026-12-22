@@ -2170,6 +2170,9 @@ void MainWindow::StartManagedNetPlay()
                                           disable_project_plus_music_it->second.get<bool>();
   Config::SetCurrent(Config::MAIN_SAVE_NETPLAY_REPLAYS, save_replays);
   Config::SetCurrent(Config::MAIN_FULLSCREEN, start_fullscreen);
+  // Older clients write this into Dolphin.ini instead, so without the field we use what's there.
+  if (const auto chat_it = ticket.find("enable_in_game_chat"); chat_it != ticket.end())
+    Config::SetCurrent(Config::NETPLAY_ENABLE_INGAME_CHAT, chat_it->second.get<bool>());
   // Networked/replay sessions must start from the same save and never write it back. Offline Play
   // is a local session on the player's own save, which stays writable like an ordinary launch.
   Config::SetCurrent(Config::NETPLAY_SAVEDATA_WRITE, mode && *mode == "offline");

@@ -188,6 +188,24 @@ TEST(ManagedLaunchSchema, AcceptsConfigDrivenLauncherFields)
   EXPECT_FALSE(ValidateTicket(launcher));
 }
 
+TEST(ManagedLaunchSchema, InGameChatIsOptionalInEveryMode)
+{
+  for (const char* json : {VALID_TICKET, VALID_OFFLINE_TICKET, VALID_REPLAY_TICKET})
+  {
+    picojson::value root = Parse(json);
+    picojson::object& ticket = root.get<picojson::object>();
+    ASSERT_FALSE(ticket.contains("enable_in_game_chat"));
+    EXPECT_TRUE(ValidateTicket(root));
+
+    ticket["enable_in_game_chat"] = picojson::value{false};
+    const ValidationResult result = ValidateTicket(root);
+    EXPECT_TRUE(result) << result.error;
+
+    ticket["enable_in_game_chat"] = picojson::value{std::string{"False"}};
+    EXPECT_FALSE(ValidateTicket(root));
+  }
+}
+
 TEST(ManagedLaunchSchema, ReplayControllerTagAndProfileMustBePaired)
 {
   picojson::value replay = Parse(VALID_REPLAY_TICKET);
