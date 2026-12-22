@@ -30,6 +30,9 @@ static std::array<u8, MAX_BBMOTES> s_last_connect_request_counter;
 namespace
 {
 static std::array<std::atomic<WiimoteSource>, MAX_BBMOTES> s_wiimote_sources;
+// Which of our own Wii Remotes plays each in-game slot. They only differ in a match, where our Wii
+// Remote 1 plays whatever seat we were given.
+static std::array<std::atomic<unsigned int>, MAX_BBMOTES> s_controller_for_slot{0, 1, 2, 3, 4};
 static std::optional<Config::ConfigChangedCallbackID> s_config_callback_id = std::nullopt;
 
 WiimoteSource GetSource(unsigned int index)
@@ -79,7 +82,11 @@ HIDWiimote* GetHIDWiimoteSource(unsigned int index)
   switch (GetSource(index))
   {
   case WiimoteSource::Emulated:
-    hid_source = static_cast<WiimoteEmu::Wiimote*>(::Wiimote::GetConfig()->GetController(index));
+    // The source belongs to the in-game slot, but the controller is one of ours. Looking both up by
+    // our own number left a Wii Remote in seat 2 with nothing when seat 1 had a GameCube
+    // controller.
+    hid_source = static_cast<WiimoteEmu::Wiimote*>(
+        ::Wiimote::GetConfig()->GetController(s_controller_for_slot[index]));
     break;
 
   case WiimoteSource::Real:
@@ -102,6 +109,11 @@ static InputConfig s_config(WIIMOTE_INI_NAME, _trans("Wii Remote"), "Wiimote", "
 InputConfig* GetConfig()
 {
   return &s_config;
+}
+
+void SetControllerForSlot(unsigned int slot, unsigned int controller)
+{
+  s_controller_for_slot[slot] = controller;
 }
 
 ControllerEmu::ControlGroup* GetWiimoteGroup(int number, WiimoteEmu::WiimoteGroup group)
@@ -236,7 +248,8 @@ void DoState(PointerWrap& p)
     if (WiimoteSource(state_wiimote_source) == WiimoteSource::Emulated)
     {
       // Sync complete state of emulated wiimotes.
-      static_cast<WiimoteEmu::Wiimote*>(s_config.GetController(i))->DoState(p);
+      static_cast<WiimoteEmu::Wiimote*>(s_config.GetController(s_controller_for_slot[i]))
+          ->DoState(p);
     }
 
     if (p.IsReadMode())

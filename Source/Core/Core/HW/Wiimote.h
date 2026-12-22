@@ -84,6 +84,10 @@ void Pause();
 
 void DoState(PointerWrap& p);
 InputConfig* GetConfig();
+
+// Says which of our own emulated Wii Remotes plays an in-game slot. Set on every boot.
+void SetControllerForSlot(unsigned int slot, unsigned int controller);
+
 ControllerEmu::ControlGroup* GetWiimoteGroup(int number, WiimoteEmu::WiimoteGroup group);
 ControllerEmu::ControlGroup* GetNunchukGroup(int number, WiimoteEmu::NunchukGroup group);
 ControllerEmu::ControlGroup* GetClassicGroup(int number, WiimoteEmu::ClassicGroup group);
