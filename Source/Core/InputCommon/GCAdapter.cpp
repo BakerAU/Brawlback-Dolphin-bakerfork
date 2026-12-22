@@ -986,6 +986,17 @@ bool DeviceConnected(int chan)
   return s_port_states[chan].controller_type != ControllerType::None;
 }
 
+int FindConnectedPort(int current_port)
+{
+  std::array<bool, SerialInterface::MAX_SI_CHANNELS> connected{};
+  {
+    std::lock_guard lk(s_read_mutex);
+    for (std::size_t port = 0; port < connected.size(); ++port)
+      connected[port] = s_port_states[port].controller_type != ControllerType::None;
+  }
+  return ChoosePort(connected, current_port);
+}
+
 void ResetDeviceType(int chan)
 {
   std::lock_guard lk(s_read_mutex);

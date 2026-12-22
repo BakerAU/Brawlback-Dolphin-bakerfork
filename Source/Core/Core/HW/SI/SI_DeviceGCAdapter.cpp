@@ -102,7 +102,12 @@ DataResponse CSIDevice_GCAdapter::GetData(u32& hi, u32& low)
 void CSIDevice_GCController::Rumble(int pad_num, ControlState strength, SIDevices device)
 {
   if (device == SIDEVICE_WIIU_ADAPTER)
-    GCAdapter::Output(pad_num, static_cast<u8>(strength));
+  {
+    // In a match our controller can be in any adapter port, so rumble the one we're reading.
+    const int adapter_port =
+        Rollback::IsGekkoSessionActive() ? Rollback::GetLocalAdapterPort() : pad_num;
+    GCAdapter::Output(adapter_port, static_cast<u8>(strength));
+  }
   else if (SIDevice_IsGCController(device))
     Pad::Rumble(pad_num, strength);
 }
