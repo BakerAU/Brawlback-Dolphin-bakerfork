@@ -391,6 +391,7 @@ private:
     GBASave,
   };
   void RejectManagedSaveData(ManagedSaveData what);
+  void FailManagedSaveSync();
   std::optional<std::vector<std::pair<u32, u32>>> GetExpectedManagedCodeLines(bool gecko);
   bool AcceptManagedCodeLines(bool gecko, const std::vector<std::pair<u32, u32>>& lines);
   void OnComputeGameDigest(sf::Packet& packet);
@@ -429,7 +430,7 @@ private:
   bool m_managed_gecko_codes_accepted = false;
   bool m_managed_ar_codes_accepted = false;
   // Managed guests only: the host sent save data this client refused for the current boot.
-  bool m_managed_save_data_rejected = false;
+  std::optional<ManagedSaveData> m_managed_save_data_rejected;
   std::unordered_map<u32, sf::Packet> m_chunked_data_receive_queue;
 
   u64 m_initial_rtc = 0;

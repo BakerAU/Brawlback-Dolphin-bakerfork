@@ -636,6 +636,9 @@ unsigned int NetPlayServer::OnDisconnect(const Client& player)
     ChunkedDataAbort();
     m_dialog->OnGameStartAborted();
     m_start_pending = false;
+    // The host's own client leaving means this session is already closing.
+    if (!player.IsHost())
+      FailManagedStart(Common::FmtFormatT("{0} left before the match started.", player.name));
   }
 
   sf::Packet spac;
@@ -1441,6 +1444,9 @@ unsigned int NetPlayServer::OnData(sf::Packet& packet, Client& player)
       m_dialog->OnGameStartAborted();
       ChunkedDataAbort();
       m_start_pending = false;
+      FailManagedStart(Common::FmtFormatT("{0}'s save doesn't match yours or couldn't be loaded. "
+                                          "You need the same save to play together.",
+                                          player.name));
     }
     break;
 
@@ -2012,6 +2018,16 @@ bool NetPlayServer::StartGame()
   m_is_running = true;
 
   return true;
+}
+
+// In regular NetPlay the host can fix the problem and press Start again. A managed match only gets
+// one try, so the host's session ends and the player sees why.
+void NetPlayServer::FailManagedStart(const std::string& reason)
+{
+  if (m_managed_match_id.empty())
+    return;
+  ERROR_LOG_FMT(NETPLAY, "Managed match could not start: {}", reason);
+  m_dialog->OnConnectionError(reason);
 }
 
 void NetPlayServer::AbortGameStart()
