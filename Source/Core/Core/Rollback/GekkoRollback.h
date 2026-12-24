@@ -124,9 +124,9 @@ bool StartGekkoSession(const std::string& game_name, u32 session_id, int players
                        int prediction_window, const GekkoSessionOptions& options);
 void StopGekkoSession();
 bool IsGekkoSessionActive();
-// The Wii U adapter port the local player's controller is plugged into. Only means something during
-// a session where the local player uses the adapter.
-int GetLocalAdapterPort();
+// The Wii U adapter port we're reading the local player from. nullopt outside a session, or if they
+// don't use the adapter.
+std::optional<int> GetLocalAdapterPort();
 bool IsGekkoFrameBoundary(FrameBoundary boundary);
 void SetGekkoLocalDelay(int local_delay);
 // Deep-logging probe: pairs the next host presentation with the local input frame selected by

@@ -2514,8 +2514,10 @@ bool IsGekkoSessionActive()
   return g_manager.active.load(std::memory_order_relaxed);
 }
 
-int GetLocalAdapterPort()
+std::optional<int> GetLocalAdapterPort()
 {
+  if (!IsGekkoSessionActive() || !g_manager.local_uses_gc_adapter)
+    return std::nullopt;
   return g_manager.local_adapter_port.load(std::memory_order_relaxed);
 }
 
@@ -2732,6 +2734,12 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
       !replay_playback &&
       Config::Get(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER;
   g_manager.local_adapter_port = 0;
+  if (g_manager.local_uses_gc_adapter)
+  {
+    // Recalibrate every port, since we could end up reading any of them.
+    for (int port = 0; port < SerialInterface::MAX_SI_CHANNELS; ++port)
+      GCAdapter::ResetDeviceType(port);
+  }
   g_manager.netplay_replay_session = replay_playback;
   g_manager.debug_p2_cstick = options.debug_p2_cstick;
   g_manager.simulate_remote_p2 = options.simulate_remote_p2;
@@ -3349,8 +3357,7 @@ static bool SubmitLocalInput()
     g_controller_interface.UpdateInput();
 
     // The network seat is not a local controller index. Every client samples its first local pad.
-    // On the adapter that's whichever port has a controller in it, since players shouldn't have to
-    // know that only the first one used to work.
+    // On the adapter that's whichever controller has been plugged in the longest, in any port.
     constexpr int LOCAL_PAD = 0;
     GCPadStatus local_status;
     if (g_manager.local_uses_gc_adapter)
@@ -3359,6 +3366,8 @@ static bool SubmitLocalInput()
       const int port = GCAdapter::FindConnectedPort(previous_port);
       if (port != previous_port)
       {
+        // Otherwise the next controller plugged in there could start out rumbling.
+        GCAdapter::Output(previous_port, 0);
         g_manager.local_adapter_port = port;
         NOTICE_LOG_FMT(CORE, "GekkoNet: Reading the local controller from adapter port {}",
                        port + 1);
