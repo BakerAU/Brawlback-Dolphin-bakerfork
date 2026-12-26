@@ -205,8 +205,25 @@ enum class WiimoteScanMode
 {
   DO_NOT_SCAN,
   CONTINUOUSLY_SCAN,
-  SCAN_ONCE
+  SCAN_ONCE,
+  SCAN_UNTIL_CONNECTED
 };
+
+// Searching over Bluetooth slows down remotes that are already connected.
+constexpr bool ShouldSearchForWiimotes(WiimoteScanMode mode, unsigned int empty_real_slots,
+                                       bool any_connected)
+{
+  switch (mode)
+  {
+  case WiimoteScanMode::CONTINUOUSLY_SCAN:
+  case WiimoteScanMode::SCAN_ONCE:
+    return true;
+  case WiimoteScanMode::SCAN_UNTIL_CONNECTED:
+    return empty_real_slots != 0 || !any_connected;
+  default:
+    return false;
+  }
+}
 
 class WiimoteScanner
 {

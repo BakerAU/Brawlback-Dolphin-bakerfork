@@ -185,6 +185,15 @@ static void InstallSignalHandler()
 }
 #endif
 
+// Finds real Wii Remotes that weren't connected before the game started, and lets one that dropped
+// or fell asleep come back.
+static void ScanForMissingWiimotes()
+{
+  Config::SetCurrent(Config::SESSION_WIIMOTE_SCAN_UNTIL_CONNECTED, true);
+  // The setting isn't picked up until this runs.
+  WiimoteReal::Initialize(Wiimote::InitializeMode::DO_NOT_WAIT_FOR_WIIMOTES);
+}
+
 // Lets a real Wii Remote play a match. "Real Wii Remote" in the Controllers window hands the remote
 // straight to the game, and rollback can't send or replay that. An emulated Wii Remote that's
 // mapped to the real one works the same for the player, and its input is what matches already send.
@@ -204,7 +213,8 @@ static void UseRealWiimoteForMatch()
 
   {
     Config::ConfigChangeCallbackGuard config_guard;
-    // Any slot still set to Real would take the remote for itself.
+    // Any slot still set to Real would take the remote for itself. This only holds until the game
+    // boots, when the match decides what's in each slot.
     for (int slot = 0; slot < MAX_WIIMOTES; ++slot)
     {
       const auto& source = Config::GetInfoForWiimoteSource(slot);
@@ -212,12 +222,9 @@ static void UseRealWiimoteForMatch()
         Config::SetCurrent(source, slot == 0 ? WiimoteSource::Emulated : WiimoteSource::None);
     }
     Config::SetCurrent(Config::MAIN_CONNECT_WIIMOTES_FOR_CONTROLLER_INTERFACE, true);
-    // Lets a remote that dropped or fell asleep come back during the match.
-    Config::SetCurrent(Config::MAIN_WIIMOTE_CONTINUOUS_SCANNING, true);
   }
   Wiimote::LoadConfig();
-  // Neither of these settings is picked up until these run.
-  WiimoteReal::Initialize(Wiimote::InitializeMode::DO_NOT_WAIT_FOR_WIIMOTES);
+  ScanForMissingWiimotes();
   WiimoteReal::HandleWiimotesInControllerInterfaceSettingChange();
   NOTICE_LOG_FMT(NETPLAY, "Managed launch: Wii Remote 1 is set to Real, so the first connected Wii "
                           "Remote plays this match through the emulated one");
@@ -2316,10 +2323,28 @@ void MainWindow::StartManagedNetPlay()
     // (the GameCube adapter by default), so local multiplayer works offline.
     Config::SetCurrent(Config::GetInfoForSIDevice(0),
                        use_wiimote ? SerialInterface::SIDEVICE_NONE : local_gamecube);
-    Config::SetCurrent(Config::GetInfoForWiimoteSource(0),
-                       use_wiimote ? WiimoteSource::Emulated : WiimoteSource::None);
+    // Wii Remote 1 stays Emulated or Real, whichever the player picked. If they never set it up,
+    // use an emulated one so they still have a controller.
+    const auto& wiimote_1 = Config::GetInfoForWiimoteSource(0);
+    if (!use_wiimote)
+      Config::SetCurrent(wiimote_1, WiimoteSource::None);
+    else if (Config::Get(wiimote_1) == WiimoteSource::None)
+      Config::SetCurrent(wiimote_1, WiimoteSource::Emulated);
+
+    bool any_real_wiimotes = false;
+    for (int slot = 0; slot < MAX_WIIMOTES; ++slot)
+    {
+      any_real_wiimotes |=
+          Config::Get(Config::GetInfoForWiimoteSource(slot)) == WiimoteSource::Real;
+    }
+    if (use_wiimote && any_real_wiimotes)
+      ScanForMissingWiimotes();
+
+    const bool real_wiimote_1 = Config::Get(wiimote_1) == WiimoteSource::Real;
     NOTICE_LOG_FMT(NETPLAY, "Managed offline: mapped {} to local port 1; ports 2-4 as configured",
-                   use_wiimote ? "emulated Wii Remote" : "GameCube controller");
+                   !use_wiimote   ? "GameCube controller" :
+                   real_wiimote_1 ? "real Wii Remote" :
+                                    "emulated Wii Remote");
 
     if (gecko_codes_path && !LoadManagedGeckoCodes(*gecko_codes_path))
     {
