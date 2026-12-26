@@ -612,6 +612,8 @@ struct GekkoManager
   bool local_uses_gc_adapter = false;
   // The adapter port our own controller is plugged into. Rumble reads this too.
   std::atomic<int> local_adapter_port{0};
+  // Whether we've found a controller on the adapter yet. Until then local_adapter_port is a guess.
+  bool found_local_adapter_port = false;
   std::array<ControllerType, MAX_PORTS> controller_types{};
   std::vector<BrawlControllerProfile> brawl_controller_profiles;
   bool debug_p2_cstick = false;
@@ -2734,6 +2736,7 @@ static bool StartGekkoSessionImpl(const std::string& game_name, u32 session_id, 
       !replay_playback &&
       Config::Get(Config::GetInfoForSIDevice(0)) == SerialInterface::SIDEVICE_WIIU_ADAPTER;
   g_manager.local_adapter_port = 0;
+  g_manager.found_local_adapter_port = false;
   if (g_manager.local_uses_gc_adapter)
   {
     // Recalibrate every port, since we could end up reading any of them.
@@ -3357,22 +3360,27 @@ static bool SubmitLocalInput()
     g_controller_interface.UpdateInput();
 
     // The network seat is not a local controller index. Every client samples its first local pad.
-    // On the adapter that's whichever controller has been plugged in the longest, in any port.
+    // On the adapter that controller can be in any port. If it drops out, another one takes over once
+    // somebody presses a button on it.
     constexpr int LOCAL_PAD = 0;
     GCPadStatus local_status;
     if (g_manager.local_uses_gc_adapter)
     {
-      const int previous_port = g_manager.local_adapter_port;
-      const int port = GCAdapter::FindConnectedPort(previous_port);
-      if (port != previous_port)
+      std::optional<int> previous_port;
+      if (g_manager.found_local_adapter_port)
+        previous_port = g_manager.local_adapter_port;
+      const std::optional<int> port = GCAdapter::ChoosePort(previous_port);
+      if (port && port != previous_port)
       {
         // Otherwise the next controller plugged in there could start out rumbling.
-        GCAdapter::Output(previous_port, 0);
-        g_manager.local_adapter_port = port;
+        if (previous_port)
+          GCAdapter::Output(*previous_port, 0);
+        g_manager.local_adapter_port = *port;
+        g_manager.found_local_adapter_port = true;
         NOTICE_LOG_FMT(CORE, "GekkoNet: Reading the local controller from adapter port {}",
-                       port + 1);
+                       *port + 1);
       }
-      local_status = GCAdapter::Input(port);
+      local_status = GCAdapter::Input(g_manager.local_adapter_port);
     }
     else
     {

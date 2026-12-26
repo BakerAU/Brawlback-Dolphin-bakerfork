@@ -998,10 +998,13 @@ bool DeviceConnected(int chan)
   return s_port_states[chan].controller_type != ControllerType::None;
 }
 
-int FindConnectedPort(int current_port)
+std::optional<int> ChoosePort(std::optional<int> current_port)
 {
   std::lock_guard lk(s_read_mutex);
-  return s_port_order.GetFirst(current_port);
+  std::array<bool, SerialInterface::MAX_SI_CHANNELS> pressing{};
+  for (std::size_t port = 0; port < pressing.size(); ++port)
+    pressing[port] = IsPressingButton(s_port_states[port].status.button);
+  return s_port_order.Choose(current_port, pressing);
 }
 
 void ResetDeviceType(int chan)

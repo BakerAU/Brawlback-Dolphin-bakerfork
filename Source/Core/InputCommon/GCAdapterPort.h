@@ -8,11 +8,23 @@
 #include <optional>
 
 #include "Common/CommonTypes.h"
+#include "InputCommon/GCPadStatus.h"
 
 namespace GCAdapter
 {
-// Remembers the order controllers were plugged in. Online players only have one controller, and we
-// read whichever has been plugged in the longest.
+// Whether a real button is down. The adapter code also puts status flags in the same bits, and
+// those don't mean anybody touched the controller.
+constexpr bool IsPressingButton(u16 buttons)
+{
+  constexpr u16 REAL_BUTTONS = PAD_BUTTON_LEFT | PAD_BUTTON_RIGHT | PAD_BUTTON_DOWN |
+                               PAD_BUTTON_UP | PAD_TRIGGER_Z | PAD_TRIGGER_R | PAD_TRIGGER_L |
+                               PAD_BUTTON_A | PAD_BUTTON_B | PAD_BUTTON_X | PAD_BUTTON_Y |
+                               PAD_BUTTON_START;
+  return (buttons & REAL_BUTTONS) != 0;
+}
+
+// Remembers the order controllers were plugged in, and picks the one to read for an online player,
+// who only has one controller.
 class PortOrder
 {
 public:
@@ -28,14 +40,23 @@ public:
     }
   }
 
-  // Stays on current_port if nothing is plugged in.
-  constexpr int GetFirst(int current_port) const
+  // At the start there's no current port, so we take whichever controller has been plugged in the
+  // longest. After that we stay on that port. If its controller drops out, another one only takes
+  // over once somebody presses a button on it, so a spare that's just sitting there can't take over
+  // before ours comes back. Returns nullopt if there's nothing to read yet.
+  constexpr std::optional<int> Choose(std::optional<int> current_port,
+                                      const std::array<bool, 4>& pressing) const
   {
-    int first = current_port;
+    if (current_port && m_plugged_in_at[*current_port] != 0)
+      return current_port;
+
+    std::optional<int> first = current_port;
     u64 first_plugged_in_at = 0;
     for (std::size_t port = 0; port < m_plugged_in_at.size(); ++port)
     {
       const u64 plugged_in_at = m_plugged_in_at[port];
+      if (current_port && !pressing[port])
+        continue;
       if (plugged_in_at != 0 && (first_plugged_in_at == 0 || plugged_in_at < first_plugged_in_at))
       {
         first = static_cast<int>(port);
