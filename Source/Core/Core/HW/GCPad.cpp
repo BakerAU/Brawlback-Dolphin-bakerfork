@@ -81,6 +81,18 @@ void SetReplayBootInputEnabled(bool enabled)
 
 void ApplyReplayBootInput(int pad_num, GCPadStatus* status)
 {
+  if (!IsReplayControllerSpoofed(pad_num))
+    return;
+
+  // Watching a replay shouldn't need a controller. Brawl still wants one in port 1 the whole time
+  // (not just while we press Z and A for the player), so keep port 1 plugged in for the entire
+  // replay. With nothing real behind it, the status is already neutral: centered sticks, no
+  // buttons.
+  status->isConnected = true;
+  // An adapter with nothing in port 1 marks the port with an error bit. Drop it so the game sees an
+  // idle controller instead of a broken one.
+  status->button &= ~PAD_ERR_STATUS;
+
   if (!IsReplayBootInputActive(pad_num))
     return;
 
@@ -103,6 +115,12 @@ void ApplyReplayBootInput(int pad_num, GCPadStatus* status)
   // Keep the user's live P1 input available while adding the replay-menu startup sequence.
   status->isConnected = true;
   status->button |= pressing_a ? PAD_BUTTON_A : PAD_TRIGGER_Z;
+}
+
+// True for port 1 for the whole of a native Brawl replay, from boot until Dolphin shuts down.
+bool IsReplayControllerSpoofed(int pad_num)
+{
+  return pad_num == 0 && s_replay_boot_input_enabled.load(std::memory_order_acquire);
 }
 
 bool IsReplayBootInputActive(int pad_num)
