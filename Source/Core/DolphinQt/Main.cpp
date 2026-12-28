@@ -196,8 +196,13 @@ static bool ImportBrawlbackSave(const optparse::Values& options)
   {
     const BrawlbackSaveImport::Result imported = BrawlbackSaveImport::ImportSave(
         *type, option("brawlback_import_save"), option("brawlback_import_game_id"),
-        option("brawlback_import_backup"));
-    if (imported.ok)
+        option("brawlback_import_backup"), options.is_set("brawlback_import_overwrite"));
+    if (imported.save_exists)
+    {
+      // The client asks the player, then runs this again with --brawlback-import-overwrite.
+      result["saveExists"] = picojson::value(true);
+    }
+    else if (imported.ok)
     {
       result["imported"] = picojson::value(static_cast<double>(imported.imported));
       result["backedUp"] = picojson::value(static_cast<double>(imported.backed_up));

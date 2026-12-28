@@ -145,6 +145,9 @@ std::unique_ptr<optparse::OptionParser> CreateParser(ParserOptions options)
       .metavar("<directory>")
       .type("string")
       .help("Where --brawlback-import-save moves the game's previous save");
+  parser->add_option("--brawlback-import-overwrite")
+      .action("store_true")
+      .help("Let --brawlback-import-save replace a save the game already has");
   parser->add_option("--brawlback-import-save-output")
       .action("store")
       .metavar("<file>")

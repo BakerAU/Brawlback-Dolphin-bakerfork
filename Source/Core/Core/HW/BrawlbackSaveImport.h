@@ -29,6 +29,8 @@ struct Result
 {
   bool ok = false;
   std::string error;
+  // This game already has a save in this user folder and `overwrite` was off. Nothing was changed.
+  bool save_exists = false;
   // Save files copied into this user folder.
   size_t imported = 0;
   // Save files of this game that were in this user folder and were moved to the backup folder.
@@ -36,7 +38,8 @@ struct Result
 };
 
 // Replaces this game's save in the configured user folder with the one in `source`. Saves of other
-// games are left alone. This game's previous save goes to `backup_directory` first.
+// games are left alone. If this game already has a save, we only replace it when `overwrite` is on,
+// and the previous save goes to `backup_directory` first.
 Result ImportSave(SaveType type, const std::string& source, const std::string& game_id,
-                  const std::string& backup_directory);
+                  const std::string& backup_directory, bool overwrite);
 }  // namespace BrawlbackSaveImport

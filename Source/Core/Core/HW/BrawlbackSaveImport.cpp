@@ -41,6 +41,14 @@ Result Fail(std::string error)
   return result;
 }
 
+// The player already has a save here and hasn't agreed to lose it, so we don't change anything.
+Result SaveExists()
+{
+  Result result;
+  result.save_exists = true;
+  return result;
+}
+
 bool HasWiiSave(FS::FileSystem* fs, u64 title_id)
 {
   return fs->GetMetadata(IOS::PID_KERNEL, IOS::PID_KERNEL,
@@ -48,11 +56,16 @@ bool HasWiiSave(FS::FileSystem* fs, u64 title_id)
       .has_value();
 }
 
+bool DolphinHasWiiSave(u64 title_id)
+{
+  return HasWiiSave(FS::MakeFileSystem(FS::Location::Configured).get(), title_id);
+}
+
 // Moves Dolphin's current save of this title into the backup folder as a data.bin, the format
 // Dolphin's own Import Wii Save reads back.
 bool BackUpWiiSave(u64 title_id, const std::string& backup_directory, size_t* backed_up)
 {
-  if (!HasWiiSave(FS::MakeFileSystem(FS::Location::Configured).get(), title_id))
+  if (!DolphinHasWiiSave(title_id))
     return true;
   if (!File::CreateFullPath(backup_directory + DIR_SEP) ||
       WiiSave::Export(title_id, backup_directory) != WiiSave::CopyResult::Success)
@@ -64,10 +77,12 @@ bool BackUpWiiSave(u64 title_id, const std::string& backup_directory, size_t* ba
 }
 
 Result ImportWiiDataBin(const std::string& source, u64 title_id,
-                        const std::string& backup_directory)
+                        const std::string& backup_directory, bool overwrite)
 {
   if (!File::IsFile(source))
     return Fail("The Wii data.bin save is missing");
+  if (!overwrite && DolphinHasWiiSave(title_id))
+    return SaveExists();
 
   Result result;
   if (!BackUpWiiSave(title_id, backup_directory, &result.backed_up))
@@ -88,7 +103,7 @@ Result ImportWiiDataBin(const std::string& source, u64 title_id,
 }
 
 Result ImportWiiNandTitle(const std::string& source, u64 title_id,
-                          const std::string& backup_directory)
+                          const std::string& backup_directory, bool overwrite)
 {
   if (!File::IsDirectory(source))
     return Fail("The Wii NAND folder is missing");
@@ -96,6 +111,8 @@ Result ImportWiiNandTitle(const std::string& source, u64 title_id,
   const auto source_fs = std::make_unique<FS::HostFileSystem>(source);
   if (!HasWiiSave(source_fs.get(), title_id))
     return Fail("The Wii NAND folder has no save for this game");
+  if (!overwrite && DolphinHasWiiSave(title_id))
+    return SaveExists();
 
   Result result;
   if (!BackUpWiiSave(title_id, backup_directory, &result.backed_up))
@@ -147,7 +164,8 @@ bool BackUpGameCubeSave(const Memcard::Savefile& save, const std::string& backup
 
 // A GCI folder holds one save per file. This game's files are backed up and replaced.
 Result ImportIntoGciFolder(const std::vector<Memcard::Savefile>& saves, std::string_view game_id,
-                           DiscIO::Region region, const std::string& backup_directory)
+                           DiscIO::Region region, const std::string& backup_directory,
+                           bool overwrite)
 {
   const std::string folder = Config::GetGCIFolderPath(ExpansionInterface::Slot::A, region);
   if (!File::CreateFullPath(folder + DIR_SEP))
@@ -160,6 +178,8 @@ Result ImportIntoGciFolder(const std::vector<Memcard::Savefile>& saves, std::str
     const auto* save = std::get_if<Memcard::Savefile>(&existing);
     if (!save || !IsGameSave(save->dir_entry, game_id))
       continue;
+    if (!overwrite)
+      return SaveExists();
     if (!BackUpGameCubeSave(*save, backup_directory))
       return Fail("Dolphin's current save for this game could not be backed up");
     if (!File::Delete(path))
@@ -181,7 +201,7 @@ Result ImportIntoGciFolder(const std::vector<Memcard::Savefile>& saves, std::str
 
 // A raw card holds every game's saves. Only this game's are backed up, removed and replaced.
 Result ImportIntoRawCard(const std::vector<Memcard::Savefile>& saves, std::string_view game_id,
-                         DiscIO::Region region, const std::string& backup_directory)
+                         DiscIO::Region region, const std::string& backup_directory, bool overwrite)
 {
   const u16 size_mbits = ConfiguredCardSizeMbits();
   const std::string path = Config::GetMemcardPath(ExpansionInterface::Slot::A, region, size_mbits);
@@ -212,6 +232,8 @@ Result ImportIntoRawCard(const std::vector<Memcard::Savefile>& saves, std::strin
     const std::optional<Memcard::DEntry> entry = card->GetDEntry(index);
     if (!entry || !IsGameSave(*entry, game_id))
       continue;
+    if (!overwrite)
+      return SaveExists();
     const std::optional<Memcard::Savefile> save = card->ExportFile(index);
     if (!save || !BackUpGameCubeSave(*save, backup_directory))
       return Fail("Dolphin's current save for this game could not be backed up");
@@ -243,7 +265,7 @@ Result ImportIntoRawCard(const std::vector<Memcard::Savefile>& saves, std::strin
 }
 
 Result ImportGameCubeCard(const std::string& source, std::string_view game_id,
-                          const std::string& backup_directory)
+                          const std::string& backup_directory, bool overwrite)
 {
   if (game_id.size() < 4)
     return Fail("The game ID is too short for a GameCube game");
@@ -273,9 +295,9 @@ Result ImportGameCubeCard(const std::string& source, std::string_view game_id,
   if (Config::Get(Config::GetInfoForEXIDevice(ExpansionInterface::Slot::A)) ==
       ExpansionInterface::EXIDeviceType::MemoryCardFolder)
   {
-    return ImportIntoGciFolder(saves, game_id, region, backup_directory);
+    return ImportIntoGciFolder(saves, game_id, region, backup_directory, overwrite);
   }
-  return ImportIntoRawCard(saves, game_id, region, backup_directory);
+  return ImportIntoRawCard(saves, game_id, region, backup_directory, overwrite);
 }
 }  // namespace
 
@@ -306,19 +328,19 @@ std::optional<u64> WiiTitleIdForGameId(std::string_view game_id)
 }
 
 Result ImportSave(SaveType type, const std::string& source, const std::string& game_id,
-                  const std::string& backup_directory)
+                  const std::string& backup_directory, bool overwrite)
 {
   if (backup_directory.empty())
     return Fail("No backup folder was given");
 
   if (type == SaveType::GameCubeMemoryCard)
-    return ImportGameCubeCard(source, game_id, backup_directory);
+    return ImportGameCubeCard(source, game_id, backup_directory, overwrite);
 
   const std::optional<u64> title_id = WiiTitleIdForGameId(game_id);
   if (!title_id)
     return Fail("The game ID does not name a Wii disc");
   if (type == SaveType::WiiDataBin)
-    return ImportWiiDataBin(source, *title_id, backup_directory);
-  return ImportWiiNandTitle(source, *title_id, backup_directory);
+    return ImportWiiDataBin(source, *title_id, backup_directory, overwrite);
+  return ImportWiiNandTitle(source, *title_id, backup_directory, overwrite);
 }
 }  // namespace BrawlbackSaveImport
