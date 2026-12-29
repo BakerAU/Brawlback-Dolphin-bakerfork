@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -32,6 +33,12 @@ public:
   bool LoadConfig();
   void SaveConfig();
 
+  // Uses a mapping from a profile file for one controller until Dolphin closes, in place of what
+  // the player set up. It's never saved, so their own mapping is still there next time. An empty
+  // device keeps the one named in the profile, or the player's own if the profile doesn't name one.
+  // Call LoadConfig afterwards to apply it. Returns false if the profile isn't there.
+  bool SetRunProfile(int index, const std::string& profile_path, const std::string& device = {});
+
   template <typename T, typename... Args>
   void CreateController(Args&&... args)
   {
@@ -58,6 +65,15 @@ public:
   void GenerateControllerTextures();
 
 private:
+  struct RunProfile
+  {
+    std::string path;
+    std::string device;
+  };
+
+  void ApplyRunProfiles();
+
+  std::map<int, RunProfile> m_run_profiles;
   Common::EventHook m_hotplug_event_hook;
   std::vector<std::unique_ptr<ControllerEmu::EmulatedController>> m_controllers;
   const std::string m_ini_name;

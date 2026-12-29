@@ -14,4 +14,6 @@ extern const Info<bool> SESSION_GCI_FOLDER_CURRENT_GAME_ONLY;
 extern const Info<bool> SESSION_CODE_SYNC_OVERRIDE;
 extern const Info<bool> SESSION_SAVE_DATA_WRITABLE;
 extern const Info<bool> SESSION_SHOULD_FAKE_ERROR_001;
+// Searches for Wii Remotes only while one is missing. Wins over the player's scanning setting.
+extern const Info<bool> SESSION_WIIMOTE_SCAN_UNTIL_CONNECTED;
 }  // namespace Config

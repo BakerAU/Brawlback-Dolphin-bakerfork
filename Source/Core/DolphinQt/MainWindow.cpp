@@ -75,6 +75,7 @@
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/WiiSave.h"
 #include "Core/HW/Wiimote.h"
+#include "Core/HW/WiimoteReal/WiimoteReal.h"
 #include "Core/HotkeyManager.h"
 #include "Core/IOS/FS/FileSystem.h"
 #include "Core/IOS/USB/Bluetooth/BTEmu.h"
@@ -149,6 +150,8 @@
 #include "DolphinQt/ToolBar.h"
 #include "DolphinQt/WiiUpdate.h"
 
+#include "InputCommon/InputConfig.h"
+
 #include "UICommon/DiscordPresence.h"
 #include "UICommon/GameFile.h"
 #include "UICommon/ResourcePack/Manager.h"
@@ -181,6 +184,51 @@ static void InstallSignalHandler()
   sigaction(SIGTERM, &sa, nullptr);
 }
 #endif
+
+// Finds real Wii Remotes that weren't connected before the game started, and lets one that dropped
+// or fell asleep come back.
+static void ScanForMissingWiimotes()
+{
+  Config::SetCurrent(Config::SESSION_WIIMOTE_SCAN_UNTIL_CONNECTED, true);
+  // The setting isn't picked up until this runs.
+  WiimoteReal::Initialize(Wiimote::InitializeMode::DO_NOT_WAIT_FOR_WIIMOTES);
+}
+
+// Lets a real Wii Remote play a match. "Real Wii Remote" in the Controllers window hands the remote
+// straight to the game, and rollback can't send or replay that. An emulated Wii Remote that's
+// mapped to the real one works the same for the player, and its input is what matches already send.
+// All of this is only for this run, so the player's settings stay as they are.
+static void UseRealWiimoteForMatch()
+{
+  if (Config::Get(Config::GetInfoForWiimoteSource(0)) != WiimoteSource::Real)
+    return;
+
+  const std::string profile =
+      Wiimote::GetConfig()->GetSysProfileDirectoryPath() + "Real Wii Remote.ini";
+  if (!Wiimote::GetConfig()->SetRunProfile(0, profile))
+  {
+    ERROR_LOG_FMT(NETPLAY, "Managed launch: the Real Wii Remote profile is missing");
+    return;
+  }
+
+  {
+    Config::ConfigChangeCallbackGuard config_guard;
+    // Any slot still set to Real would take the remote for itself. This only holds until the game
+    // boots, when the match decides what's in each slot.
+    for (int slot = 0; slot < MAX_WIIMOTES; ++slot)
+    {
+      const auto& source = Config::GetInfoForWiimoteSource(slot);
+      if (Config::Get(source) == WiimoteSource::Real)
+        Config::SetCurrent(source, slot == 0 ? WiimoteSource::Emulated : WiimoteSource::None);
+    }
+    Config::SetCurrent(Config::MAIN_CONNECT_WIIMOTES_FOR_CONTROLLER_INTERFACE, true);
+  }
+  Wiimote::LoadConfig();
+  ScanForMissingWiimotes();
+  WiimoteReal::HandleWiimotesInControllerInterfaceSettingChange();
+  NOTICE_LOG_FMT(NETPLAY, "Managed launch: Wii Remote 1 is set to Real, so the first connected Wii "
+                          "Remote plays this match through the emulated one");
+}
 
 static void SetManagedDefaultIso(const std::string& path)
 {
@@ -2275,10 +2323,28 @@ void MainWindow::StartManagedNetPlay()
     // (the GameCube adapter by default), so local multiplayer works offline.
     Config::SetCurrent(Config::GetInfoForSIDevice(0),
                        use_wiimote ? SerialInterface::SIDEVICE_NONE : local_gamecube);
-    Config::SetCurrent(Config::GetInfoForWiimoteSource(0),
-                       use_wiimote ? WiimoteSource::Emulated : WiimoteSource::None);
+    // Wii Remote 1 stays Emulated or Real, whichever the player picked. If they never set it up,
+    // use an emulated one so they still have a controller.
+    const auto& wiimote_1 = Config::GetInfoForWiimoteSource(0);
+    if (!use_wiimote)
+      Config::SetCurrent(wiimote_1, WiimoteSource::None);
+    else if (Config::Get(wiimote_1) == WiimoteSource::None)
+      Config::SetCurrent(wiimote_1, WiimoteSource::Emulated);
+
+    bool any_real_wiimotes = false;
+    for (int slot = 0; slot < MAX_WIIMOTES; ++slot)
+    {
+      any_real_wiimotes |=
+          Config::Get(Config::GetInfoForWiimoteSource(slot)) == WiimoteSource::Real;
+    }
+    if (use_wiimote && any_real_wiimotes)
+      ScanForMissingWiimotes();
+
+    const bool real_wiimote_1 = Config::Get(wiimote_1) == WiimoteSource::Real;
     NOTICE_LOG_FMT(NETPLAY, "Managed offline: mapped {} to local port 1; ports 2-4 as configured",
-                   use_wiimote ? "emulated Wii Remote" : "GameCube controller");
+                   !use_wiimote   ? "GameCube controller" :
+                   real_wiimote_1 ? "real Wii Remote" :
+                                    "emulated Wii Remote");
 
     if (gecko_codes_path && !LoadManagedGeckoCodes(*gecko_codes_path))
     {
@@ -2899,6 +2965,13 @@ void MainWindow::StartManagedNetPlay()
     FailManagedSession("Rollback stress requires an explicit rollback-window override");
     m_managed_session.reset();
     return;
+  }
+
+  if (m_managed_session->game_platform != 0 &&
+      m_managed_session->controller_types[m_managed_session->seat] ==
+          static_cast<u8>(Rollback::ControllerType::Wiimote))
+  {
+    UseRealWiimoteForMatch();
   }
 
   std::string game_path;

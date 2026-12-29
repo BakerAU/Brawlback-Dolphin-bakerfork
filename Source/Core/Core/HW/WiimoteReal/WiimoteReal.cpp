@@ -15,6 +15,7 @@
 #include "Common/Thread.h"
 
 #include "Core/Config/MainSettings.h"
+#include "Core/Config/SessionSettings.h"
 #include "Core/Config/WiimoteSettings.h"
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
@@ -557,6 +558,19 @@ static unsigned int CalculateWantedBB()
   return wanted_bb;
 }
 
+static bool IsAnyWiimoteConnected()
+{
+  {
+    std::lock_guard lk(g_wiimotes_mutex);
+    for (int i = 0; i < MAX_WIIMOTES; ++i)
+    {
+      if (g_wiimotes[i] && g_wiimotes[i]->IsConnected())
+        return true;
+    }
+  }
+  return ciface::WiimoteController::HasDevices();
+}
+
 void WiimoteScanner::StartThread()
 {
   if (m_scan_thread_running.IsSet())
@@ -707,7 +721,8 @@ void WiimoteScanner::ThreadFunc()
 
     // When not scanning we still look for already attached devices.
     // This allows Windows, hidapi, and DolphinBar remotes to be quickly discovered.
-    const bool should_perform_inquiry = scan_mode != WiimoteScanMode::DO_NOT_SCAN;
+    const bool should_perform_inquiry = ShouldSearchForWiimotes(
+        scan_mode, CalculateWantedWiimotes() + CalculateWantedBB(), IsAnyWiimoteConnected());
 
     for (const auto& backend : m_backends)
     {
@@ -888,7 +903,9 @@ void Initialize(::Wiimote::InitializeMode init_mode)
     s_wiimote_scanner.StartThread();
   }
 
-  if (Config::Get(Config::MAIN_WIIMOTE_CONTINUOUS_SCANNING))
+  if (Config::Get(Config::SESSION_WIIMOTE_SCAN_UNTIL_CONNECTED))
+    s_wiimote_scanner.SetScanMode(WiimoteScanMode::SCAN_UNTIL_CONNECTED);
+  else if (Config::Get(Config::MAIN_WIIMOTE_CONTINUOUS_SCANNING))
     s_wiimote_scanner.SetScanMode(WiimoteScanMode::CONTINUOUSLY_SCAN);
   else
     s_wiimote_scanner.SetScanMode(WiimoteScanMode::DO_NOT_SCAN);
@@ -1002,8 +1019,11 @@ static void HandleWiimoteDisconnect(int index)
 // This is called from the GUI thread
 void Refresh()
 {
-  if (!Config::Get(Config::MAIN_WIIMOTE_CONTINUOUS_SCANNING))
+  if (!Config::Get(Config::MAIN_WIIMOTE_CONTINUOUS_SCANNING) &&
+      !Config::Get(Config::SESSION_WIIMOTE_SCAN_UNTIL_CONNECTED))
+  {
     s_wiimote_scanner.SetScanMode(WiimoteScanMode::SCAN_ONCE);
+  }
 }
 
 bool IsValidDeviceName(std::string_view name)

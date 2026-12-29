@@ -54,7 +54,7 @@ private:
 
 constexpr int CONNECTION_MESSAGE_TIME = 3000;
 
-WiimoteDevice::WiimoteDevice(BluetoothEmuDevice* host, bdaddr_t bd, unsigned int hid_source_number)
+WiimoteDevice::WiimoteDevice(BluetoothEmuDevice* host, bdaddr_t bd)
     : m_host(host), m_bd(bd),
       m_name(GetNumber() == WIIMOTE_BALANCE_BOARD ? "Nintendo RVL-WBC-01" : "Nintendo RVL-CNT-01")
 
@@ -67,7 +67,7 @@ WiimoteDevice::WiimoteDevice(BluetoothEmuDevice* host, bdaddr_t bd, unsigned int
   m_lmp_version = 0x2;
   m_lmp_subversion = 0x229;
 
-  const auto hid_source = WiimoteCommon::GetHIDWiimoteSource(hid_source_number);
+  const auto hid_source = WiimoteCommon::GetHIDWiimoteSource(GetNumber());
 
   if (hid_source)
   {

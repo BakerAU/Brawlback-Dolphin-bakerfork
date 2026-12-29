@@ -97,6 +97,7 @@ bool InputConfig::LoadConfig()
       // Next profile
       n++;
     }
+    ApplyRunProfiles();
     return true;
   }
   else
@@ -114,7 +115,33 @@ bool InputConfig::LoadConfig()
       m_controllers[i]->EmulatedController::LoadDefaults(g_controller_interface);
       m_controllers[i]->UpdateReferences(g_controller_interface);
     }
+    ApplyRunProfiles();
     return false;
+  }
+}
+
+bool InputConfig::SetRunProfile(int index, const std::string& profile_path,
+                                const std::string& device)
+{
+  if (!File::Exists(profile_path))
+    return false;
+  m_run_profiles[index] = {.path = profile_path, .device = device};
+  return true;
+}
+
+void InputConfig::ApplyRunProfiles()
+{
+  for (const auto& [index, profile] : m_run_profiles)
+  {
+    Common::IniFile file;
+    if (static_cast<std::size_t>(index) >= m_controllers.size() || !file.Load(profile.path))
+      continue;
+
+    auto& controller = m_controllers[index];
+    controller->LoadConfig(file.GetOrCreateSection("Profile"));
+    if (!profile.device.empty())
+      controller->SetDefaultDevice(profile.device);
+    controller->UpdateReferences(g_controller_interface);
   }
 }
 
@@ -125,9 +152,12 @@ void InputConfig::SaveConfig()
   Common::IniFile inifile;
   inifile.Load(ini_filename);
 
-  for (auto& controller : m_controllers)
+  for (std::size_t i = 0; i < m_controllers.size(); ++i)
   {
-    controller->SaveConfig(inifile.GetOrCreateSection(controller->GetName()));
+    // A run profile isn't the player's own mapping, so leave what they had in the file.
+    if (m_run_profiles.contains(static_cast<int>(i)))
+      continue;
+    m_controllers[i]->SaveConfig(inifile.GetOrCreateSection(m_controllers[i]->GetName()));
   }
 
   inifile.Save(ini_filename);

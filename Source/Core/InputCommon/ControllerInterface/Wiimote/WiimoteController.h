@@ -24,6 +24,7 @@ using namespace WiimoteCommon;
 
 void AddDevice(std::unique_ptr<WiimoteReal::Wiimote>);
 void ReleaseDevices(std::optional<u32> count = std::nullopt);
+bool HasDevices();
 
 class Device final : public Core::Device
 {

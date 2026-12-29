@@ -29,7 +29,7 @@ public:
   using FeaturesType = std::array<u8, HCI_FEATURES_SIZE>;
   using LinkKeyType = std::array<u8, HCI_KEY_SIZE>;
 
-  WiimoteDevice(BluetoothEmuDevice* host, bdaddr_t bd, unsigned int hid_source_number);
+  WiimoteDevice(BluetoothEmuDevice* host, bdaddr_t bd);
   ~WiimoteDevice();
 
   WiimoteDevice(const WiimoteDevice&) = delete;

@@ -8,9 +8,12 @@ add_dolphin_test(BrawlbackSaveImportTest BrawlbackSaveImportTest.cpp)
 add_dolphin_test(BrawlControllerProfileTest BrawlControllerProfileTest.cpp)
 add_dolphin_test(GCAdapterPortTest GCAdapterPortTest.cpp)
 add_dolphin_test(GameFileTest GameFileTest.cpp)
+add_dolphin_test(InputRunProfileTest InputRunProfileTest.cpp)
+add_dolphin_test(NetPlayConfigLayerTest NetPlayConfigLayerTest.cpp)
 add_dolphin_test(NetPlayMappingTest NetPlayMappingTest.cpp)
 add_dolphin_test(ReplayControlsTest ReplayControlsTest.cpp)
 add_dolphin_test(SessionSettingsTest SessionSettingsTest.cpp)
+add_dolphin_test(WiimoteScanTest WiimoteScanTest.cpp)
 
 add_dolphin_test(DSPAcceleratorTest DSP/DSPAcceleratorTest.cpp)
 add_dolphin_test(DSPAssemblyTest

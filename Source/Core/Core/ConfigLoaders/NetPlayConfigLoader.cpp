@@ -185,6 +185,8 @@ public:
       layer->Set(Config::GetInfoForWiimoteSource(i),
                  player_id > 0 ? WiimoteSource::Emulated : WiimoteSource::None);
     }
+    // Only the PC it's connected to would see it.
+    layer->Set(Config::WIIMOTE_BB_SOURCE, WiimoteSource::None);
 
     if (m_settings.savedata_load)
     {
@@ -235,5 +237,15 @@ std::unique_ptr<Config::ConfigLayerLoader>
 GenerateNetPlayConfigLoader(const NetPlay::NetSettings& settings)
 {
   return std::make_unique<NetPlayConfigLayerLoader>(settings);
+}
+
+void AddNetPlayLayer(const NetPlay::NetSettings& settings)
+{
+  Config::ConfigChangeCallbackGuard config_guard;
+  Config::AddLayer(GenerateNetPlayConfigLoader(settings));
+  for (int i = 0; i < SerialInterface::MAX_SI_CHANNELS; ++i)
+    Config::DeleteKey(Config::LayerType::CurrentRun, Config::GetInfoForSIDevice(i));
+  for (int i = 0; i < MAX_BBMOTES; ++i)
+    Config::DeleteKey(Config::LayerType::CurrentRun, Config::GetInfoForWiimoteSource(i));
 }
 }  // namespace ConfigLoaders

@@ -89,7 +89,7 @@ std::expected<void, std::string> BootCore(Core::System& system,
     if (!netplay_settings)
       return std::unexpected(std::string{});
 
-    Config::AddLayer(ConfigLoaders::GenerateNetPlayConfigLoader(*netplay_settings));
+    ConfigLoaders::AddNetPlayLayer(*netplay_settings);
     StartUp.bCopyWiiSaveNetplay = netplay_settings->savedata_load;
     StartUp.bIsSpectator = netplay_settings->spectator_mode;
   }

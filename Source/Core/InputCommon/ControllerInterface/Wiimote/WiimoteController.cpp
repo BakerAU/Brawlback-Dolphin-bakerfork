@@ -3,6 +3,9 @@
 
 #include "InputCommon/ControllerInterface/Wiimote/WiimoteController.h"
 
+#include <algorithm>
+#include <mutex>
+
 #include "Common/BitUtils.h"
 #include "Common/Logging/Log.h"
 #include "Common/MathUtil.h"
@@ -138,6 +141,14 @@ void ReleaseDevices(std::optional<u32> count)
         return true;
       },
       true);
+}
+
+bool HasDevices()
+{
+  // Keeps ReleaseDevices from running while we hold references to the devices.
+  std::lock_guard lk(g_controller_interface.GetDevicesMutex());
+  return std::ranges::any_of(g_controller_interface.GetAllDevices(),
+                             [](const auto& device) { return device->GetSource() == SOURCE_NAME; });
 }
 
 Device::Device(std::unique_ptr<WiimoteReal::Wiimote> wiimote) : m_wiimote(std::move(wiimote))
