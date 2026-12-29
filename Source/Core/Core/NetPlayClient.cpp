@@ -1436,6 +1436,42 @@ std::shared_ptr<const UICommon::GameFile> NetPlayClient::FindSelectedGameFile()
   return m_dialog->FindGameFile(m_selected_game);
 }
 
+// Nobody can click anything in a managed match, so a save we can't use has to end the session.
+// Otherwise both players sit at "synchronizing" forever.
+void NetPlayClient::FailManagedSaveSync()
+{
+  if (!IsManagedGuest())
+    return;
+
+  // The session is about to close, and closing drops anything that wasn't sent yet. Send the
+  // failure now so the host finds out why.
+  enet_host_flush(m_client);
+
+  const char* const reason = [this] {
+    if (!m_managed_save_data_rejected)
+      return _trans("Dolphin couldn't load the save data the other player sent.");
+    switch (*m_managed_save_data_rejected)
+    {
+    case ManagedSaveData::MemoryCard:
+    case ManagedSaveData::GCIMemoryCard:
+      return _trans("Your memory card save doesn't match the other player's. You need the same "
+                    "save to play together.");
+    case ManagedSaveData::MiiData:
+      return _trans("Your Miis don't match the other player's. You need the same Miis to play "
+                    "together.");
+    case ManagedSaveData::GBASave:
+      return _trans("Your GBA save doesn't match the other player's. You need the same save to "
+                    "play together.");
+    case ManagedSaveData::WiiSave:
+    case ManagedSaveData::RedirectedSave:
+      break;
+    }
+    return _trans("Your Wii save doesn't match the other player's. You need the same save to play "
+                  "together.");
+  }();
+  m_dialog->OnConnectionError(reason);
+}
+
 void NetPlayClient::RejectManagedSaveData(ManagedSaveData what)
 {
   const auto name = [what] {
@@ -1459,7 +1495,7 @@ void NetPlayClient::RejectManagedSaveData(ManagedSaveData what)
   ERROR_LOG_FMT(NETPLAY,
                 "Managed match: rejected the host's {} because it does not match this client's",
                 name());
-  m_managed_save_data_rejected = true;
+  m_managed_save_data_rejected = what;
   SyncSaveDataResponse(false);
 }
 
@@ -1512,7 +1548,7 @@ void NetPlayClient::OnSyncSaveDataNotify(sf::Packet& packet)
   m_wii_sync_titles.clear();
   m_wii_sync_redirect_folder.clear();
   m_wii_sync_data_ready = false;
-  m_managed_save_data_rejected = false;
+  m_managed_save_data_rejected.reset();
 
   NOTICE_LOG_FMT(NETPLAY, "Save sync: client expects {} logical chunk(s).",
                  m_sync_save_data_count);
@@ -2723,6 +2759,7 @@ void NetPlayClient::SyncSaveDataResponse(const bool success)
     response_packet << SyncSaveDataID::Failure;
 
     Send(response_packet);
+    FailManagedSaveSync();
   }
 }
 

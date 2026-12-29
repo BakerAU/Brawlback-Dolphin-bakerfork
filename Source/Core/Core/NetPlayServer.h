@@ -137,6 +137,7 @@ private:
   bool SyncSaveData(const SaveSyncInfo& sync_info);
   bool SyncCodes();
   void CheckSyncAndStartGame();
+  void FailManagedStart(const std::string& reason);
 
   u64 GetInitialNetPlayRTC() const;
 
