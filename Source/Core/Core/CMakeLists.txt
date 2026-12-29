@@ -226,6 +226,8 @@ add_library(core
   HW/GCKeyboard.h
   HW/GCKeyboardEmu.cpp
   HW/GCKeyboardEmu.h
+  HW/BrawlbackSaveImport.cpp
+  HW/BrawlbackSaveImport.h
   HW/GCMemcard/GCIFile.cpp
   HW/GCMemcard/GCIFile.h
   HW/GCMemcard/GCMemcard.cpp
