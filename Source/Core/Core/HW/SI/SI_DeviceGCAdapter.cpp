@@ -4,6 +4,7 @@
 #include "Core/HW/SI/SI_DeviceGCAdapter.h"
 
 #include <cstring>
+#include <optional>
 
 #include "Common/CommonTypes.h"
 #include "Common/Swap.h"
@@ -14,6 +15,7 @@
 #include "Core/Rollback/GekkoRollback.h"
 #include "Core/System.h"
 #include "InputCommon/GCAdapter.h"
+#include "InputCommon/GCAdapterPort.h"
 
 namespace SerialInterface
 {
@@ -101,8 +103,12 @@ DataResponse CSIDevice_GCAdapter::GetData(u32& hi, u32& low)
 
 void CSIDevice_GCController::Rumble(int pad_num, ControlState strength, SIDevices device)
 {
-  if (device == SIDEVICE_WIIU_ADAPTER)
-    GCAdapter::Output(pad_num, static_cast<u8>(strength));
+  const std::optional<int> match_port = Rollback::GetLocalAdapterPort();
+  if (const auto port =
+          GCAdapter::GetRumblePort(pad_num, device == SIDEVICE_WIIU_ADAPTER, match_port))
+  {
+    GCAdapter::Output(*port, static_cast<u8>(strength));
+  }
   else if (SIDevice_IsGCController(device))
     Pad::Rumble(pad_num, strength);
 }

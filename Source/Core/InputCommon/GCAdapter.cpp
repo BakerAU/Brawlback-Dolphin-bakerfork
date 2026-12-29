@@ -38,6 +38,7 @@ using namespace std::chrono_literals;
 #include "Core/HW/SI/SI_Device.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/System.h"
+#include "InputCommon/GCAdapterPort.h"
 #include "InputCommon/GCPadStatus.h"
 
 #if GCADAPTER_USE_LIBUSB_IMPLEMENTATION
@@ -120,6 +121,7 @@ struct PortState
 
 // Only access with s_mutex held!
 static std::array<PortState, SerialInterface::MAX_SI_CHANNELS> s_port_states;
+static PortOrder s_port_order;
 
 static std::array<u8, CONTROLLER_OUTPUT_RUMBLE_PAYLOAD_SIZE> s_controller_write_payload;
 static std::atomic<int> s_controller_write_payload_size{0};
@@ -583,6 +585,13 @@ void Init()
   RefreshConfig();
 }
 
+static void ClearPortStates()
+{
+  std::lock_guard lk(s_read_mutex);
+  s_port_states.fill({});
+  s_port_order = {};
+}
+
 static void Setup()
 {
 #if GCADAPTER_USE_LIBUSB_IMPLEMENTATION
@@ -592,7 +601,7 @@ static void Setup()
   if (s_status == AdapterStatus::Error)
     s_status = AdapterStatus::NotDetected;
 
-  s_port_states.fill({});
+  ClearPortStates();
   s_controller_rumble.fill(0);
 
   const int ret = s_libusb_context->GetDeviceList([](libusb_device* device) {
@@ -826,7 +835,7 @@ static void Reset()
 
   s_read_thread_has_init.Clear();
 
-  s_port_states.fill({});
+  ClearPortStates();
 
 #if GCADAPTER_USE_LIBUSB_IMPLEMENTATION
   s_status = AdapterStatus::NotDetected;
@@ -907,6 +916,7 @@ void ProcessInputPayload(const u8* data, std::size_t size)
   {
     std::lock_guard lk(s_read_mutex);
 
+    std::array<bool, SerialInterface::MAX_SI_CHANNELS> connected{};
     for (int chan = 0; chan != SerialInterface::MAX_SI_CHANNELS; ++chan)
     {
       const u8* const channel_data = &data[1 + (9 * chan)];
@@ -976,7 +986,9 @@ void ProcessInputPayload(const u8* data, std::size_t size)
 
       pad_state.controller_type = type;
       pad_state.status = pad;
+      connected[chan] = type != ControllerType::None;
     }
+    s_port_order.Update(connected);
   }
 }
 
@@ -984,6 +996,15 @@ bool DeviceConnected(int chan)
 {
   std::lock_guard lk(s_read_mutex);
   return s_port_states[chan].controller_type != ControllerType::None;
+}
+
+std::optional<int> ChoosePort(std::optional<int> current_port)
+{
+  std::lock_guard lk(s_read_mutex);
+  std::array<bool, SerialInterface::MAX_SI_CHANNELS> pressing{};
+  for (std::size_t port = 0; port < pressing.size(); ++port)
+    pressing[port] = IsPressingButton(s_port_states[port].status.button);
+  return s_port_order.Choose(current_port, pressing);
 }
 
 void ResetDeviceType(int chan)

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 
 #include "Common/CommonTypes.h"
 
@@ -23,6 +24,11 @@ GCPadStatus Input(int chan);
 void Output(int chan, u8 rumble_command);
 bool IsDetected(const char** error_message);
 bool DeviceConnected(int chan);
+
+// Which port to read for a player who only has one controller. Pass the port we're already reading,
+// or nullopt if we haven't found a controller yet. See PortOrder::Choose for how it picks.
+std::optional<int> ChoosePort(std::optional<int> current_port);
+
 void ResetDeviceType(int chan);
 
 // Callable from any thread. Returns 0 when the adapter is not detected.
