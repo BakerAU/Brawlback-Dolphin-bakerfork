@@ -34,6 +34,10 @@ public:
   InputBackend(ControllerInterface* controller_interface);
   ~InputBackend();
   void PopulateDevices() override;
+  std::vector<InputBackendStatus> GetStatus() const override
+  {
+    return {{"evdev", m_hotplug_thread_running.IsSet()}};
+  }
 
   void RemoveDevnodeObject(const std::string&);
 

@@ -74,6 +74,10 @@ public:
   using ciface::InputBackend::InputBackend;
   void PopulateDevices() override;
   void HandleWindowChange() override;
+  std::vector<InputBackendStatus> GetStatus() const override
+  {
+    return {{std::string(SOURCE_NAME), true}};
+  }
 };
 
 std::unique_ptr<ciface::InputBackend> CreateInputBackend(ControllerInterface* controller_interface)

@@ -319,6 +319,23 @@ void ControllerInterface::RemoveDevice(std::function<bool(const ciface::Core::De
     InvokeDevicesChangedCallbacks();
 }
 
+std::vector<ciface::InputBackendStatus> ControllerInterface::GetBackendStatuses() const
+{
+  std::vector<ciface::InputBackendStatus> statuses;
+  for (const auto& backend : m_input_backends)
+  {
+    for (auto& status : backend->GetStatus())
+      statuses.push_back(std::move(status));
+  }
+  return statuses;
+}
+
+void ControllerInterface::WaitForDevices()
+{
+  for (const auto& backend : m_input_backends)
+    backend->WaitForDevices();
+}
+
 // Update input for all devices.
 void ControllerInterface::UpdateInput()
 {

@@ -22,6 +22,7 @@ namespace ciface::XInput
 void Init();
 void PopulateDevices();
 void DeInit();
+bool IsInit();
 
 class Device final : public Core::Device
 {

@@ -8,5 +8,7 @@ namespace ciface::WGInput
 void Init();
 void DeInit();
 void PopulateDevices();
+bool IsInit();
+void WaitForDevices();
 
 }  // namespace ciface::WGInput

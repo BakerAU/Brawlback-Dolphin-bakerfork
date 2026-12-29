@@ -4,6 +4,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 #include <vector>
 
 class ControllerInterface;
@@ -15,6 +16,13 @@ namespace Core
 {
 class Device;
 }
+
+struct InputBackendStatus
+{
+  std::string name;
+  // Whether the backend can find controllers at all, not whether it found any.
+  bool started;
+};
 
 class InputBackend
 {
@@ -29,6 +37,13 @@ public:
   virtual void UpdateInput(std::vector<std::weak_ptr<ciface::Core::Device>>& devices_to_remove);
 
   virtual void HandleWindowChange();
+
+  // More than one when a backend covers several APIs, as the Windows one does.
+  virtual std::vector<InputBackendStatus> GetStatus() const = 0;
+
+  // Some backends add their devices from another thread. This waits until the devices that were
+  // connected when PopulateDevices() ran have been added.
+  virtual void WaitForDevices();
 
   ControllerInterface& GetControllerInterface();
 

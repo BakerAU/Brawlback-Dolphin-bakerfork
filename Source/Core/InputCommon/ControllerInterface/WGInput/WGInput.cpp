@@ -620,6 +620,7 @@ struct AddRemoveEvent
 };
 
 static thread_local bool s_initialized_winrt;
+static bool s_registered_events = false;
 static winrt::event_token s_event_added, s_event_removed;
 static Common::WorkQueueThread<AddRemoveEvent> s_device_add_remove_queue;
 
@@ -739,6 +740,7 @@ void Init()
           s_device_add_remove_queue.EmplaceItem(
               AddRemoveEvent{AddRemoveEventType::Remove, std::move(raw_game_controller)});
         });
+    s_registered_events = true;
   }
   catch (winrt::hresult_error)
   {
@@ -754,6 +756,7 @@ void DeInit()
 
   WGI::RawGameController::RawGameControllerAdded(s_event_added);
   WGI::RawGameController::RawGameControllerRemoved(s_event_removed);
+  s_registered_events = false;
 
   if (s_initialized_winrt)
   {
@@ -790,6 +793,16 @@ void PopulateDevices()
     // Only reach here if RawGameControllers() failed
     ERROR_LOG_FMT(CONTROLLERINTERFACE, "WGInput: PopulateDevices failed");
   }
+}
+
+bool IsInit()
+{
+  return s_registered_events;
+}
+
+void WaitForDevices()
+{
+  s_device_add_remove_queue.WaitForCompletion();
 }
 
 }  // namespace ciface::WGInput

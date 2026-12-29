@@ -200,6 +200,11 @@ void DeInit()
   }
 }
 
+bool IsInit()
+{
+  return hXInput != nullptr;
+}
+
 Device::Device(const XINPUT_CAPABILITIES& caps, u8 index) : m_subtype(caps.SubType), m_index(index)
 {
   // XInputGetCaps can be broken on some devices, so we'll just ignore it

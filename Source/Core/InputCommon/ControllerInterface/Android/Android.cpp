@@ -474,6 +474,7 @@ public:
   explicit InputBackend(ControllerInterface* controller_interface);
   ~InputBackend();
   void PopulateDevices() override;
+  std::vector<ciface::InputBackendStatus> GetStatus() const override { return {{SOURCE, true}}; }
 
   static void AddDevice(JNIEnv* env, int device_id);
   static void AddSensorDevice(JNIEnv* env);

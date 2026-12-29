@@ -201,6 +201,11 @@ public:
   InputBackend(ControllerInterface* controller_interface);
   ~InputBackend() override;
   void PopulateDevices() override;
+  std::vector<InputBackendStatus> GetStatus() const override
+  {
+    return {{std::string(DUALSHOCKUDP_SOURCE_NAME), m_hotplug_thread_running.IsSet()}};
+  }
+  void WaitForDevices() override;
 
 private:
   void ConfigChanged();
@@ -513,6 +518,14 @@ void InputBackend::PopulateDevices()
                                    server.m_address, server.m_port, m_client_uid));
     }
   }
+}
+
+void InputBackend::WaitForDevices()
+{
+  // There's no telling whether a server is about to answer, so give the ones the player added a
+  // moment. Nobody waits here unless they've set one up.
+  if (m_hotplug_thread_running.IsSet())
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
 }
 
 InputBackend::~InputBackend()

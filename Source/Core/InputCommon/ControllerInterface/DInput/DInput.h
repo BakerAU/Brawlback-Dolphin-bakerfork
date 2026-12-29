@@ -21,4 +21,5 @@ std::string GetDeviceName(const LPDIRECTINPUTDEVICE8 device);
 void PopulateDevices(HWND hwnd);
 void ChangeWindow(HWND hwnd);
 void DeInit();
+bool IsInit();
 }  // namespace ciface::DInput

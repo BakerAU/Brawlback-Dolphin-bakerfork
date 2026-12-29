@@ -20,6 +20,10 @@ void InputBackend::HandleWindowChange()
 {
 }
 
+void InputBackend::WaitForDevices()
+{
+}
+
 ControllerInterface& InputBackend::GetControllerInterface()
 {
   return m_controller_interface;
