@@ -203,17 +203,28 @@ class ManagedSaveRejectionTest : public testing::Test
 protected:
   ManagedSaveRejectionTest() : m_user_directory(File::CreateTempDir())
   {
+    // Dolphin takes an empty path to mean the real user folder, and we don't want to
+    // touch the saves or settings in it.
+    if (m_user_directory.empty())
+      return;
+
     UICommon::SetUserDirectory(m_user_directory);
     UICommon::Init();
   }
   ~ManagedSaveRejectionTest() override
   {
+    // Nothing was set up, so there's nothing to shut down.
+    if (m_user_directory.empty())
+      return;
+
     m_guest.reset();
     m_host_client.reset();
     m_server.reset();
     UICommon::Shutdown();
     File::DeleteDirRecursively(m_user_directory);
   }
+
+  void SetUp() override { ASSERT_FALSE(m_user_directory.empty()); }
 
   void StartManagedMatch()
   {

@@ -23,6 +23,11 @@ class InputRunProfileTest : public testing::Test
 protected:
   InputRunProfileTest() : m_user_path(File::CreateTempDir())
   {
+    // Dolphin takes an empty path to mean the real user folder, and we don't want to
+    // touch the settings in it.
+    if (m_user_path.empty())
+      return;
+
     UICommon::SetUserDirectory(m_user_path);
     Config::Init();
     SConfig::Init();
@@ -41,11 +46,17 @@ protected:
 
   ~InputRunProfileTest() override
   {
+    // Nothing was set up, so there's nothing to shut down.
+    if (m_user_path.empty())
+      return;
+
     m_config.reset();
     SConfig::Shutdown();
     Config::Shutdown();
     File::DeleteDirRecursively(m_user_path);
   }
+
+  void SetUp() override { ASSERT_FALSE(m_user_path.empty()); }
 
   std::string Device(int index) const
   {

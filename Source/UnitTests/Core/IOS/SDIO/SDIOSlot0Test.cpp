@@ -46,6 +46,11 @@ protected:
       : m_user_directory(File::CreateTempDir()), m_system(Core::System::GetInstance()),
         m_memory(m_system.GetMemory())
   {
+    // Dolphin takes an empty path to mean the real user folder, and we'd overwrite the SD
+    // card in it.
+    if (m_user_directory.empty())
+      return;
+
     UICommon::SetUserDirectory(m_user_directory);
     UICommon::Init();
     Core::DeclareAsCPUThread();
@@ -65,6 +70,10 @@ protected:
 
   ~SDIOSlot0Test() override
   {
+    // Nothing was set up, so there's nothing to shut down.
+    if (m_user_directory.empty())
+      return;
+
     m_card.reset();
     m_kernel.reset();
     m_memory.Shutdown();
@@ -72,6 +81,8 @@ protected:
     UICommon::Shutdown();
     File::DeleteDirRecursively(m_user_directory);
   }
+
+  void SetUp() override { ASSERT_FALSE(m_user_directory.empty()); }
 
   // Runs a command on the first block of the card, with its data at DATA.
   s32 TransferFirstBlock(u32 command)
