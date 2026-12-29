@@ -3,6 +3,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -11,6 +13,7 @@
 #include "Common/IniFile.h"
 #include "Core/ConfigManager.h"
 #include "Core/HW/GCPadEmu.h"
+#include "Core/HW/WiimoteEmu/WiimoteEmu.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/InputConfig.h"
 #include "UICommon/UICommon.h"
@@ -111,4 +114,45 @@ TEST_F(InputRunProfileTest, RefusesAProfileThatIsNotThere)
   m_config->LoadConfig();
 
   EXPECT_EQ(InUse("Buttons/A"), "`Mine`");
+}
+
+// A typo in a profile doesn't fail to load, it just leaves that input unmapped, so check that every
+// input a shipped profile maps is still mapped once a controller has loaded it.
+TEST_F(InputRunProfileTest, ShippedProfilesOnlyMapInputsThatExist)
+{
+  GCPad pad(0);
+  WiimoteEmu::Wiimote wiimote(0);
+  const std::pair<ControllerEmu::EmulatedController*, std::vector<std::string>> profiles[] = {
+      {&pad, {"GCPad/Standard Controller", "GCPad/Keyboard"}},
+      {&wiimote,
+       {"Wiimote/Real Wii Remote", "Wiimote/Standard Controller (Sideways)",
+        "Wiimote/Standard Controller (Nunchuk)"}},
+  };
+  for (const auto& [controller, names] : profiles)
+  {
+    for (const std::string& name : names)
+    {
+      Common::IniFile file;
+      ASSERT_TRUE(file.Load(File::GetSysDirectory() + "Profiles/" + name + ".ini")) << name;
+      auto* const section = file.GetOrCreateSection("Profile");
+      controller->LoadConfig(section);
+      Common::IniFile::Section loaded("Profile");
+      controller->SaveConfig(&loaded);
+
+      for (const auto& [key, value] : section->GetValues())
+      {
+        std::string loaded_value;
+        loaded.Get(key, &loaded_value);
+        if (value.find('`') != std::string::npos)
+          EXPECT_EQ(loaded_value, value) << name << ": " << key;
+      }
+      std::string extension;
+      if (section->Get("Extension", &extension) && extension == "Nunchuk")
+      {
+        std::string loaded_extension;
+        loaded.Get("Extension", &loaded_extension);
+        EXPECT_EQ(loaded_extension, extension) << name;
+      }
+    }
+  }
 }
