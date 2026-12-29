@@ -105,6 +105,7 @@ ValidationResult ValidateOptionalTypes(const picojson::object& ticket)
       "unthrottled_test",
       "save_replays",
       "start_fullscreen",
+      "enable_in_game_chat",
   };
   for (const auto& [name, value] : ticket)
   {
@@ -229,6 +230,7 @@ ValidationResult ValidateTicket(const picojson::value& root)
                                                               "unthrottled_test",
                                                               "save_replays",
                                                               "start_fullscreen",
+                                                              "enable_in_game_chat",
                                                               "gamecube_memory_card_path",
                                                               "wii_nand_path",
                                                               "session_fingerprint",
