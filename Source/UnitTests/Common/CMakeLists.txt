@@ -24,6 +24,10 @@ add_dolphin_test(StringUtilTest StringUtilTest.cpp)
 add_dolphin_test(SwapTest SwapTest.cpp)
 add_dolphin_test(WorkQueueThreadTest WorkQueueThreadTest.cpp)
 
+if (APPLE)
+  add_dolphin_test(MemArenaDarwinTest MemArenaDarwinTest.cpp)
+endif()
+
 if (_M_X86_64)
   add_dolphin_test(x64EmitterTest x64EmitterTest.cpp)
   target_link_libraries(x64EmitterTest PRIVATE bdisasm)
