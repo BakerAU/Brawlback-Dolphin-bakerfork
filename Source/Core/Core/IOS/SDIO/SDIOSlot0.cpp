@@ -103,6 +103,9 @@ void SDIOSlot0Device::OpenInternal()
   const std::string filename = File::GetUserPath(F_WIISDCARDIMAGE_IDX);
   if (!Config::Get(Config::MAIN_WII_SD_CARD))
     return;
+  // Opened read-only on purpose. Upstream Dolphin opens this with "r+b" and lets games write to it.
+  // Everyone in a match needs the exact same SD card image, so a single write would make that player
+  // desync in every match after it. Please keep it this way when merging from upstream.
   m_card.Open(filename, "rb");
   if (!m_card)
     ERROR_LOG_FMT(IOS_SD, "Could not open read-only SD card image {}", filename);
@@ -321,6 +324,7 @@ s32 SDIOSlot0Device::ExecuteCommand(const Request& request, u32 buffer_in, u32 b
     INFO_LOG_FMT(IOS_SD, "{}Write {} Block(s) from {:#010x} bsize {} to offset {:#010x}!",
                  req.isDMA ? "DMA " : "", req.blocks, req.addr, req.bsize, req.arg);
 
+    // We never write, no matter what the SD card write setting says. See OpenInternal.
     ERROR_LOG_FMT(IOS_SD, "Write attempted while locked.");
     ret = RET_LOCKED;
   }
