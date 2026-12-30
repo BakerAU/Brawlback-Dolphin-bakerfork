@@ -12,6 +12,16 @@ add_custom_command(TARGET tests POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Sys"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Data/Sys" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Sys"
 )
+if(APPLE)
+  # TODO: GetSysDirectory expects the test executable to be an app bundle so it returns the wrong path when
+  # it's used here (./Contests/Resources/Sys). We should probably try to tidy this up in future with adjusting
+  # how GetSysDirectory works. I think this is good enough for now though. The workaround is to remove any existing
+  # /Contents/Resources/Sys folder, and then copy over the Data/Sys folder to this location for the test
+  add_custom_command(TARGET tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E remove_directory "$<TARGET_FILE_DIR:tests>/Contents/Resources/Sys"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Data/Sys" "$<TARGET_FILE_DIR:tests>/Contents/Resources/Sys"
+  )
+endif()
 add_dependencies(unittests tests)
 
 macro(add_dolphin_test target)
